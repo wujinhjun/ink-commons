@@ -37,6 +37,7 @@ type PullStack struct {
 }
 
 type Pull struct {
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
 	Mergeable      *bool      `json:"mergeable,omitempty"`
 	MergeableState string     `json:"mergeable_state,omitempty"`
 	MergeCommitSHA string     `json:"merge_commit_sha,omitempty"`

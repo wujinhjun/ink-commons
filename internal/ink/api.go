@@ -48,6 +48,8 @@ func (s *Service) Handler() http.Handler {
 			"last_poll": timestamp(s.lastPoll.Load()), "last_github_ok": timestamp(s.up.lastOK.Load())})
 	})
 	mux.HandleFunc("GET /v1/self-check", s.selfCheck)
+	mux.HandleFunc("GET /v1/runtime", s.runtimeInfo)
+	mux.HandleFunc("GET /v1/pushes", s.listPushes)
 	mux.HandleFunc("GET /v1/config", s.configuration)
 	mux.HandleFunc("GET /v1/config/export", s.exportConfiguration)
 	mux.HandleFunc("POST /v1/config", s.configuration)
@@ -88,6 +90,12 @@ func (s *Service) Handler() http.Handler {
 	allowWhilePaused(taskPath, "retry", s.handoffTask)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// ServeMux lets HEAD match GET patterns. Normalize before handlers
+		// that dispatch reads and writes by method.
+		if r.Method == http.MethodHead {
+			r = r.Clone(r.Context())
+			r.Method = http.MethodGet
+		}
 		if r.Method != http.MethodGet && !s.pollReady() {
 			_, pattern := mux.Handler(r)
 			if !s.config.ConfigOnly || !pausedWrites[pattern] {

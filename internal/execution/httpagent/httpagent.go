@@ -100,8 +100,10 @@ func (e *Executor) CheckManaged(ctx context.Context) error {
 }
 
 func (e *Executor) Supports(operation string) bool { return e.capabilities[operation] }
-func (e *Executor) MonitoringEnabled() bool        { return e.managed }
-func (e *Executor) NotificationACKRequired() bool  { return e.requireACK }
+
+func (e *Executor) Managed() bool                 { return e.managed }
+func (e *Executor) MonitoringEnabled() bool       { return e.managed }
+func (e *Executor) NotificationACKRequired() bool { return e.requireACK }
 
 func (e *Executor) Validate(route execution.Route, allocate bool) error {
 	if allocate && route.Session == "" && !e.Supports("prepare") && !e.Supports("placement") {
