@@ -419,6 +419,35 @@ type summaryInput struct {
 	LastActivity time.Time `json:"last_activity_at"`
 }
 
+type overviewWorkItem struct {
+	workSummary
+}
+
+func (item *overviewWorkItem) UnmarshalJSON(data []byte) error {
+	var shape struct {
+		PullRequest *struct{} `json:"pull_request"`
+	}
+	if err := json.Unmarshal(data, &shape); err != nil {
+		return err
+	}
+	// Older daemons ignore view=summary and return full Work records.
+	if shape.PullRequest != nil {
+		var legacy workInput
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return err
+		}
+		_, activity := legacy.events()
+		item.workSummary = legacy.summary(activity)
+		return nil
+	}
+	var compact summaryInput
+	if err := json.Unmarshal(data, &compact); err != nil {
+		return err
+	}
+	item.workSummary = compact.summary()
+	return nil
+}
+
 func (w summaryInput) summary() workSummary {
 	result := w.workSummary
 	result.Activity = w.LastActivity

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { useSnapshot } from './api'
+import { postSameOrigin, useSnapshot } from './api'
 import { Board, Drawer } from './board'
 import type { Config, Detail, Meta, Overview, Push, Repository, Runtime, Work, Workspaces } from './types'
 import { Badge, QueryContent, datetime } from './ui'
@@ -46,8 +46,7 @@ function Login({reload}: {reload: () => void}) {
     setPending(true)
     setError('')
     try {
-      const response = await fetch('/api/v1/auth/login', {
-        method: 'POST',
+      const response = await postSameOrigin('/api/v1/auth/login', {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({token}),
       })
@@ -125,8 +124,8 @@ function Dashboard({meta, reload}: {meta: Meta; reload: () => void}) {
 
   async function logout() {
     try {
-      const response = await fetch('/api/v1/auth/logout', {
-        method: 'POST', headers: {'X-CSRF-Token': meta.csrf_token || ''},
+      const response = await postSameOrigin('/api/v1/auth/logout', {
+        headers: {'X-CSRF-Token': meta.csrf_token || ''},
       })
       if (response.ok || response.status === 401) reload()
       else setAuthError('Could not sign out.')

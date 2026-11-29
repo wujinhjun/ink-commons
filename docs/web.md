@@ -9,6 +9,8 @@ bin/ink-web --data /absolute/path/to/ink-commons
 
 Open `http://127.0.0.1:8790`. The data directory follows the CLI precedence: `--data`, `INK_DATA_DIR`, then `${XDG_STATE_HOME:-$HOME/.local/state}/ink-commons`. Run the dashboard as the user that has access to the daemon socket. Core builds and Go tests work without Node.js or the frontend assets.
 
+When upgrading, update the daemon before `ink-web` so the PR board can request compact work summaries. If the dashboard is upgraded first, it can still build the board from the full records returned by an older daemon.
+
 Set `INK_WEB_TOKEN` in the process environment to require a token login. Use `--auth-token-env NAME` to read the token from a different variable. A non-loopback address requires a token plus a PEM certificate and key. The dashboard serves HTTPS directly and marks session cookies Secure.
 
 ```sh
@@ -21,7 +23,7 @@ The PR board starts with active work. Active alerts stay in **Needs attention** 
 
 The dashboard displays only whitelisted fields. Workspace rows show allocation IDs and task bindings. Route sessions appear as opaque identifiers that change when the web process restarts. The CLI and daemon logs provide local diagnostic details.
 
-For a local release snapshot, run `make release-snapshot`. To package prebuilt frontend assets on a machine without Node.js, place them in `web/dist` and run `goreleaser release --snapshot --clean`. Tagged releases build those assets in a read-only CI job and download the artifact for the same commit in the publishing job.
+For a local release snapshot, run `make release-snapshot`. To package prebuilt frontend assets on a machine without Node.js, place them in `web/dist` and run `goreleaser release --snapshot --clean`. Tagged releases build and hash the asset archive in a read-only CI job. The publishing job verifies its SHA-256 before extracting the assets and running GoReleaser.
 
 ## Daemon observation endpoints
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { postSameOrigin } from './api'
 import type { Query } from './api'
 import type { Config, Meta, Push, Repository, Runtime, Workspaces } from './types'
 import { Badge, Fields, QueryContent, Table, datetime, empty, label, short } from './ui'
@@ -91,8 +92,8 @@ export function RuntimeView({query, meta, unauthorized}: {query: Query<Runtime>;
     setController(request)
     setCheck({running: true})
     try {
-      const response = await fetch('/api/v1/self-check', {
-        method: 'POST', mode: 'same-origin', headers: {'X-Ink-Self-Check': '1'}, signal: request.signal,
+      const response = await postSameOrigin('/api/v1/self-check', {
+        headers: {'X-Ink-Self-Check': '1'}, signal: request.signal,
       })
       if (response.status === 401) {
         unauthorized()

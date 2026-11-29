@@ -164,7 +164,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			"attention": 0, "review": 0, "dev": 0, "merge": 0, "inactive": 0,
 		}}
 		var daemon health
-		var work []summaryInput
+		var work []overviewWorkItem
 		var runtime runtimeInfo
 		var repos []repository
 		requests := []struct {
@@ -197,7 +197,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		if failures[2] == nil {
 			for _, item := range work {
-				summary := item.summary()
+				summary := item.workSummary
 				view.Counts[summary.Bucket]++
 				view.Work = append(view.Work, summary)
 			}

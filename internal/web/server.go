@@ -99,7 +99,7 @@ func New(options Options) (*Server, error) {
 	} {
 		s.mux.Handle(path, methods("GET, HEAD", s.requireSession(handler)))
 	}
-	s.mux.Handle("/api/v1/self-check", methods("GET, HEAD, POST", s.requireSession(http.HandlerFunc(s.selfCheck))))
+	s.mux.Handle("/api/v1/self-check", methods("POST, HEAD", s.requireSession(http.HandlerFunc(s.selfCheck))))
 	s.mux.Handle("/", methods("GET, HEAD", staticFiles(options.Assets)))
 	return s, nil
 }

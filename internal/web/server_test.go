@@ -263,28 +263,43 @@ func TestDashboardSocketProjection(t *testing.T) {
 	if selfChecks.Load() != 0 {
 		t.Fatal("dashboard polling triggered self-check")
 	}
-	request(t, s, "HEAD", "/api/v1/self-check", "", 200)
-	check := func(origin, site, marker string, status int) *httptest.ResponseRecorder {
+	selfCheck := func(method, origin, site, marker string, status int) *httptest.ResponseRecorder {
 		t.Helper()
-		r := httptest.NewRequest("POST", "http://127.0.0.1/api/v1/self-check", nil)
+		r := httptest.NewRequest(method, "http://127.0.0.1/api/v1/self-check", nil)
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Sec-Fetch-Site", site)
 		r.Header.Set("X-Ink-Self-Check", marker)
 		out := httptest.NewRecorder()
 		s.ServeHTTP(out, r)
 		if out.Code != status {
-			t.Fatalf("self-check origin=%q site=%q marker=%q: %d, want %d", origin, site, marker, out.Code, status)
+			t.Fatalf("self-check %s origin=%q site=%q marker=%q: %d, want %d", method, origin, site, marker, out.Code, status)
 		}
 		return out
 	}
 	const origin = "http://127.0.0.1"
+	get := selfCheck(http.MethodGet, origin, "same-origin", "1", http.StatusMethodNotAllowed)
+	if allow := get.Header().Get("Allow"); allow != "POST, HEAD" {
+		t.Fatalf("self-check Allow = %q, want POST, HEAD", allow)
+	}
+	headCheck := selfCheck(http.MethodHead, origin, "same-origin", "1", http.StatusOK)
+	if headCheck.Body.Len() != 0 || selfChecks.Load() != 0 {
+		t.Fatalf("GET or HEAD triggered self-check: %d daemon calls, HEAD body %q", selfChecks.Load(), headCheck.Body)
+	}
+	check := func(origin, site, marker string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return selfCheck(http.MethodPost, origin, site, marker, status)
+	}
 	check("", "same-origin", "1", 403)
+	check("null", "same-origin", "1", 403)
 	check(origin, "same-site", "1", 403)
 	check(origin, "cross-site", "1", 403)
 	check("https://127.0.0.1", "same-origin", "1", 403)
 	check("http://example.com", "", "1", 403)
 	check(origin, "same-origin", "", 403)
 	check(origin, "same-origin", "1", 200)
+	if selfChecks.Load() != 1 {
+		t.Fatalf("one valid POST should call the daemon once, got %d", selfChecks.Load())
+	}
 	if rejected := check(origin, "same-origin", "1", 429); rejected.Header().Get("Retry-After") == "" {
 		t.Fatal("cooldown did not report Retry-After")
 	}
@@ -296,6 +311,38 @@ func TestDashboardSocketProjection(t *testing.T) {
 	check(origin, "", "1", 502)
 	if selfChecks.Load() != 2 {
 		t.Fatal(selfChecks.Load())
+	}
+}
+
+func TestOverviewWithLegacyDaemon(t *testing.T) {
+	var selfChecks atomic.Int32
+	fixture := fixtureHandler(t, &selfChecks)
+	socket := mockSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/work" {
+			fixture.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.RawQuery != "view=summary" {
+			t.Errorf("unexpected work query %s", r.URL)
+		}
+		fmt.Fprintf(w, `[%s,
+			{"repo":"acme/project","phase":"approved","workflow":{"state":"approved"},
+			 "pull_request":{"number":43,"title":"Conflicting PR","mergeable_state":"dirty","updated_at":"2026-06-05T12:00:00Z"}}]`, workFixture)
+	}))
+	s := dashboard(t, Options{Socket: socket})
+	board := responseData[overviewView](t, request(t, s, http.MethodGet, "/api/v1/overview", "", http.StatusOK))
+	if len(board.Unavailable) != 0 || len(board.Work) != 2 || board.Counts["attention"] != 1 || board.Counts["dev"] != 1 {
+		t.Fatalf("wrong overview for legacy daemon: %+v", board)
+	}
+	first, second := board.Work[0], board.Work[1]
+	if first.Repo != "acme/project" || first.Number != 42 || first.Title != "Fix code" ||
+		first.Phase != "review_pending" || first.Workflow != "needs_attention" || first.Bucket != "attention" ||
+		!first.Activity.Equal(time.Date(2026, 6, 4, 14, 0, 0, 0, time.UTC)) ||
+		!reflect.DeepEqual(first.AlertCodes, []string{"handoff_blocked", "execution_unresolved"}) {
+		t.Fatalf("wrong legacy attention summary: %+v", first)
+	}
+	if second.Number != 43 || second.Bucket != "dev" || !second.Conflict {
+		t.Fatalf("wrong legacy conflict summary: %+v", second)
 	}
 }
 

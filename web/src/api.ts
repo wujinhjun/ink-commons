@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Envelope } from './types'
 
+export function postSameOrigin(path: string, options: Omit<RequestInit, 'method' | 'mode' | 'referrerPolicy'>) {
+  // WebKit can omit the Origin header on POST under the page's no-referrer policy.
+  return fetch(path, {...options, method: 'POST', mode: 'same-origin', referrerPolicy: 'same-origin'})
+}
+
 type Snapshot<T> = { path: string; etag: string | null; value: Envelope<T> }
 
 export type Query<T> = {data?: T; error?: string; reachable?: boolean; loading: boolean}
