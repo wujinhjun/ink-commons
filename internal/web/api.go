@@ -1,0 +1,339 @@
+//go:build linux || darwin
+
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	snapshotTTL = 2500 * time.Millisecond
+	readTimeout = 3 * time.Second
+	maxResponse = 32 << 20
+)
+
+type daemonError struct{ status int }
+
+func (e daemonError) Error() string { return http.StatusText(e.status) }
+
+func (s *Server) get(ctx context.Context, path string, dst any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ink"+path, nil)
+	if err != nil {
+		return err
+	}
+	res, err := s.client.Do(request)
+	if err != nil {
+		return daemonError{0}
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return daemonError{res.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
+	if err != nil {
+		return daemonError{0}
+	}
+	if len(body) > maxResponse || json.Unmarshal(body, dst) != nil {
+		return daemonError{502}
+	}
+	return nil
+}
+
+type response struct {
+	DaemonReachable bool   `json:"daemon_reachable"`
+	Error           string `json:"error,omitempty"`
+	Data            any    `json:"data,omitempty"`
+}
+
+func makeSnapshot(status int, data any, daemonReachable bool, message string) snapshot {
+	return encodeSnapshot(status, response{daemonReachable, message, data})
+}
+
+func encodeSnapshot(status int, data any) snapshot {
+	body, err := json.Marshal(data)
+	if err != nil {
+		body = []byte(`{"daemon_reachable":true,"error":"Could not encode dashboard data"}`)
+		status = 500
+	}
+	return snapshot{status, body, fmt.Sprintf(`"%x"`, sha256.Sum256(body))}
+}
+
+func result(data any, err error) snapshot {
+	var upstream daemonError
+	switch {
+	case err == nil:
+		return makeSnapshot(200, data, true, "")
+	case !errors.As(err, &upstream):
+		return makeSnapshot(500, nil, true, "Could not load data")
+	case upstream.status == 0:
+		return makeSnapshot(503, nil, false, "Ink daemon is unavailable or timed out")
+	case upstream.status == 404:
+		return makeSnapshot(404, nil, true, "Requested daemon resource was not found")
+	case upstream.status == 400:
+		return makeSnapshot(400, nil, true, "Daemon rejected the query")
+	default:
+		return makeSnapshot(502, nil, true, "Ink daemon could not return this data")
+	}
+}
+
+func writeSnapshot(w http.ResponseWriter, r *http.Request, value snapshot) {
+	w.Header().Set("Content-Type", "application/json")
+	if value.status == 200 {
+		w.Header().Set("ETag", value.etag)
+		for _, candidate := range strings.Split(strings.Join(r.Header.Values("If-None-Match"), ","), ",") {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "*" || strings.TrimPrefix(candidate, "W/") == value.etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(value.body)))
+	w.WriteHeader(value.status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(value.body)
+	}
+}
+
+func (s *Server) query(w http.ResponseWriter, r *http.Request, key string, ttl, timeout time.Duration, load func(context.Context) snapshot) {
+	value, ok := s.cache.read(r.Context(), key, ttl, func(ctx context.Context) snapshot {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return load(ctx)
+	})
+	if ok {
+		writeSnapshot(w, r, value)
+	}
+}
+
+type metaView struct {
+	Writable        bool   `json:"writable"`
+	AuthRequired    bool   `json:"auth_required"`
+	Authenticated   bool   `json:"authenticated"`
+	DaemonReachable bool   `json:"daemon_reachable"`
+	Version         string `json:"web_version"`
+	Revision        string `json:"web_revision"`
+	CSRF            string `json:"csrf_token,omitempty"`
+}
+
+func (s *Server) meta(w http.ResponseWriter, r *http.Request) {
+	active, authenticated := s.auth.session(r)
+	view := metaView{Writable: s.writable, AuthRequired: s.auth.required, Authenticated: authenticated,
+		Version: s.version, Revision: s.revision, CSRF: active.csrf}
+	if authenticated {
+		value, ok := s.cache.read(r.Context(), "/healthz", snapshotTTL, func(ctx context.Context) snapshot {
+			ctx, cancel := context.WithTimeout(ctx, readTimeout)
+			defer cancel()
+			var daemon health
+			return result(nil, s.get(ctx, "/healthz", &daemon))
+		})
+		if !ok {
+			return
+		}
+		view.DaemonReachable = value.status == http.StatusOK
+	}
+	w.Header().Set("Vary", "Cookie")
+	writeSnapshot(w, r, encodeSnapshot(200, view))
+}
+
+type overviewView struct {
+	Health       *health        `json:"health"`
+	Runtime      *runtimeInfo   `json:"runtime"`
+	Work         []workSummary  `json:"work"`
+	Counts       map[string]int `json:"counts"`
+	Repositories []repository   `json:"repositories"`
+	Unavailable  []string       `json:"unavailable,omitempty"`
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	s.query(w, r, "/overview", snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		view := overviewView{Work: []workSummary{}, Repositories: []repository{}, Counts: map[string]int{
+			"attention": 0, "review": 0, "dev": 0, "merge": 0, "inactive": 0,
+		}}
+		var daemon health
+		var work []workInput
+		var runtime runtimeInfo
+		var repos []repository
+		requests := []struct {
+			name string
+			path string
+			dest any
+		}{{"health", "/healthz", &daemon}, {"runtime", "/v1/runtime", &runtime},
+			{"work", "/v1/work", &work}, {"repositories", "/v1/repositories", &repos}}
+		failures := make([]error, len(requests))
+		var group sync.WaitGroup
+		for i, req := range requests {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				failures[i] = s.get(ctx, req.path, req.dest)
+			}()
+		}
+		group.Wait()
+		if failures[0] != nil {
+			return result(nil, failures[0])
+		}
+		view.Health = &daemon
+		for i, failure := range failures {
+			if failure != nil {
+				view.Unavailable = append(view.Unavailable, requests[i].name)
+			}
+		}
+		if failures[1] == nil {
+			view.Runtime = &runtime
+		}
+		if failures[2] == nil {
+			for _, item := range work {
+				_, activity := item.events()
+				summary := item.summary(activity)
+				view.Counts[summary.Bucket]++
+				view.Work = append(view.Work, summary)
+			}
+			slices.SortFunc(view.Work, compareSummary)
+		}
+		if failures[3] == nil && repos != nil {
+			view.Repositories = repos
+		}
+		return result(view, nil)
+	})
+}
+
+var repositoryName = regexp.MustCompile(`^[a-z0-9_.-]+/[a-z0-9_.-]+$`)
+
+func validRepo(repo string) bool {
+	owner, name, _ := strings.Cut(repo, "/")
+	return repositoryName.MatchString(repo) && owner != "." && owner != ".." && name != "." && name != ".."
+}
+
+func (s *Server) work(w http.ResponseWriter, r *http.Request) {
+	repo := strings.ToLower(r.PathValue("owner") + "/" + r.PathValue("repo"))
+	number, err := strconv.Atoi(r.PathValue("number"))
+	if !validRepo(repo) || err != nil || number <= 0 {
+		apiError(w, 400, "Expected owner/repo and a positive pull request number")
+		return
+	}
+	path := fmt.Sprintf("/v1/work/%s/%d", repo, number)
+	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		var work workInput
+		if err := s.get(ctx, path, &work); err != nil {
+			return result(nil, err)
+		}
+		return result(s.detail(work), nil)
+	})
+}
+
+func (s *Server) repositories(w http.ResponseWriter, r *http.Request) {
+	const path = "/v1/repositories"
+	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		repos := []repository{}
+		err := s.get(ctx, path, &repos)
+		return result(repos, err)
+	})
+}
+
+func repoQuery(w http.ResponseWriter, r *http.Request) (string, bool) {
+	repo := strings.ToLower(r.URL.Query().Get("repo"))
+	if repo != "" && !validRepo(repo) {
+		apiError(w, 400, "Expected owner/repo")
+		return "", false
+	}
+	return repo, true
+}
+
+func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
+	repo, ok := repoQuery(w, r)
+	if !ok {
+		return
+	}
+	effective := r.URL.Query().Get("effective") == "true"
+	params := url.Values{"repo": {repo}, "effective": {strconv.FormatBool(effective)}}
+	path := "/v1/config?" + params.Encode()
+	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		var input configInput
+		if err := s.get(ctx, path, &input); err != nil {
+			return result(nil, err)
+		}
+		return result(s.config(input, repo, effective), nil)
+	})
+}
+
+func (s *Server) workspaces(w http.ResponseWriter, r *http.Request) {
+	const path = "/v1/workspaces"
+	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		var input workspaces[*routeInput]
+		if err := s.get(ctx, path, &input); err != nil {
+			return result(nil, err)
+		}
+		view := workspaces[*route]{FullSlots: input.FullSlots, Allocations: make([]workspace[*route], 0, len(input.Allocations))}
+		for _, a := range input.Allocations {
+			view.Allocations = append(view.Allocations, workspace[*route]{a.ID, a.Repository, a.Kind, a.State,
+				a.Ref, a.Branch, a.Head, a.TaskID, s.route(a.Owner)})
+		}
+		return result(view, nil)
+	})
+}
+
+func (s *Server) pushes(w http.ResponseWriter, r *http.Request) {
+	repo, ok := repoQuery(w, r)
+	if !ok {
+		return
+	}
+	path := "/v1/pushes?" + url.Values{"repo": {repo}}.Encode()
+	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		var input []push[*routeInput]
+		if err := s.get(ctx, path, &input); err != nil {
+			return result(nil, err)
+		}
+		view := make([]push[*route], 0, len(input))
+		for _, p := range input {
+			view = append(view, push[*route]{p.Repo, p.Ref, p.SHA, p.At, s.route(p.Route)})
+		}
+		return result(view, nil)
+	})
+}
+
+func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
+	const path = "/v1/runtime"
+	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+		var view runtimeInfo
+		err := s.get(ctx, path, &view)
+		return result(view, err)
+	})
+}
+
+func (s *Server) selfCheck(w http.ResponseWriter, r *http.Request) {
+	const path = "/v1/self-check"
+	if !sameOrigin(r) {
+		apiError(w, 403, "Origin is not allowed")
+		return
+	}
+	if r.Method == http.MethodHead {
+		// HEAD can probe this route without asking the daemon to contact GitHub.
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	s.query(w, r, path, 0, 22*time.Second, func(ctx context.Context) snapshot {
+		var view struct {
+			Status string `json:"status"`
+		}
+		err := s.get(ctx, path, &view)
+		var upstream daemonError
+		if errors.As(err, &upstream) && upstream.status == http.StatusServiceUnavailable {
+			return makeSnapshot(502, nil, true, "Daemon self-check could not verify GitHub access")
+		}
+		return result(view, err)
+	})
+}

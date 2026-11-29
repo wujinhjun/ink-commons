@@ -20,21 +20,6 @@ import (
 	"github.com/wujinhjun/ink-commons/internal/ink"
 )
 
-func directory() (string, error) {
-	if path := os.Getenv("INK_DATA_DIR"); path != "" {
-		return filepath.Abs(path)
-	}
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		base = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(base, "ink-commons"), nil
-}
-
 func serve(options *cliOptions) *cobra.Command {
 	command := &cobra.Command{Use: "serve", Short: "Run the daemon"}
 	flags := command.Flags()

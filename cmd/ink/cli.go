@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/wujinhjun/ink-commons/internal/ink"
+	"github.com/wujinhjun/ink-commons/internal/localstate"
 )
 
 type cliOptions struct {
@@ -23,10 +23,7 @@ type cliOptions struct {
 }
 
 func (options *cliOptions) directory() (string, error) {
-	if options.data != "" {
-		return filepath.Abs(options.data)
-	}
-	return directory()
+	return localstate.Directory(options.data)
 }
 
 func main() {
