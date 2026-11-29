@@ -83,6 +83,8 @@ Next, copy [`config.example.json`](config.example.json) (validated by [`config.s
 
 ## Documentation
 
+- [Optional Web Dashboard](docs/web.md) — build and run the read-only PR and daemon dashboard.
+
 | Topic | Document |
 | --- | --- |
 | Documentation index | [`docs/README.md`](docs/README.md) |

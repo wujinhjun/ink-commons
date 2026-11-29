@@ -1,6 +1,10 @@
 version: 2
 project_name: ink-commons
 
+before:
+  hooks:
+    - make web-build
+
 builds:
   - id: ink
     main: ./cmd/ink
@@ -28,8 +32,23 @@ builds:
         -X main.buildVersion={{ .Version }}
         -X main.buildRevision={{ .FullCommit }}
 
+  - id: ink-web
+    main: ./cmd/ink-web
+    binary: ink-web
+    env: *pure_go
+    goos: *supported_os
+    goarch: *supported_arch
+    flags: *build_flags
+    tags: [embed_web]
+    ldflags:
+      - >-
+        -s -w
+        -X main.buildVersion={{ .Version }}
+        -X main.buildRevision={{ .FullCommit }}
+
 archives:
-  - ids: [ink, ink-adapter-ccconnect]
+  - id: ink-commons
+    ids: [ink, ink-adapter-ccconnect]
     formats: [tar.gz]
     name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
     files:
@@ -39,6 +58,14 @@ archives:
       - deploy/README.md
       - deploy/systemd/*.service
       - deploy/launchd/*.plist
+
+  - id: ink-web
+    ids: [ink-web]
+    formats: [tar.gz]
+    name_template: 'ink-web_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - LICENSE
+      - docs/web.md
 
 checksum:
   name_template: SHA256SUMS
