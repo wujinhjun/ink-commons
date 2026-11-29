@@ -176,6 +176,10 @@ func decode(w http.ResponseWriter, r *http.Request, result any) error {
 }
 
 func (s *Service) listWork(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "summary" {
+		s.listWorkSummaries(w, r)
+		return
+	}
 	s.mu.Lock()
 	list, err := s.store.listWork()
 	s.mu.Unlock()

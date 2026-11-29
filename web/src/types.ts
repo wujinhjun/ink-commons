@@ -142,8 +142,8 @@ export type Workspaces = {
     branch?: string
     head: string
     task_id?: string
-    owner?: Route
+    provider?: string
   }[]
 }
 
-export type Push = {repo: string; ref: string; sha: string; at: string; route: Route | null}
+export type Push = {repo: string; ref: string; sha: string; at: string; provider?: string}

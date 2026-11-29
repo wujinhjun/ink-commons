@@ -162,7 +162,7 @@ export function Drawer({selected, query, close}: {selected: Work; query: Query<D
           <section className="detail-section">
             <h3>Dev ↔ Review timeline</h3>
             {detail.rounds.map(round => <section key={round.number} className="timeline-round">
-              <header><h4>Round {round.number}</h4><code>{short(round.head_sha)}</code>
+              <header><h4>{round.head_sha ? `Round ${round.number}` : 'Unknown head'}</h4>{round.head_sha && <code>{short(round.head_sha)}</code>}
                 {round.current && <Badge tone="review">Current head</Badge>}
               </header>
               {round.events.length ? <ol className="events">{round.events.map((event, index) =>

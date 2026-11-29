@@ -6,18 +6,27 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/wujinhjun/ink-commons/internal/execution"
 	"github.com/wujinhjun/ink-commons/internal/ink/statedb"
 )
 
 type globalAllocation struct {
-	WorkspaceAllocation
+	ID         string `json:"id"`
 	Repository string `json:"repository,omitempty"`
+	Kind       string `json:"kind"`
+	State      string `json:"state"`
+	Ref        string `json:"ref,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Head       string `json:"head"`
+	TaskID     string `json:"task_id,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
 func (s *Service) globalWorkspaces(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.store.db.QueryContext(r.Context(), "SELECT "+workspaceColumns+`, COALESCE(repository, '')
+	rows, err := s.store.db.QueryContext(r.Context(), `SELECT id, COALESCE(repository, ''), kind, state, ref, branch, head, task_id,
+		COALESCE(owner_route ->> '$.provider', '')
 		FROM workspace_allocations a
 		WHERE a.rowid IN (SELECT MAX(rowid) FROM workspace_allocations GROUP BY path)
 		AND state <> 'removed' ORDER BY a.rowid DESC`)
@@ -29,13 +38,12 @@ func (s *Service) globalWorkspaces(w http.ResponseWriter, r *http.Request) {
 
 	allocations := []globalAllocation{}
 	for rows.Next() {
-		var repo string
-		allocation, err := readWorkspace(rows, &repo)
-		if err != nil {
+		var a globalAllocation
+		if err := rows.Scan(&a.ID, &a.Repository, &a.Kind, &a.State, &a.Ref, &a.Branch, &a.Head, &a.TaskID, &a.Provider); err != nil {
 			fail(w, err)
 			return
 		}
-		allocations = append(allocations, globalAllocation{allocation, repo})
+		allocations = append(allocations, a)
 	}
 	if err := rows.Err(); err != nil {
 		fail(w, err)
@@ -53,25 +61,42 @@ func (s *Service) listPushes(w http.ResponseWriter, r *http.Request) {
 		fail(w, apiError{400, "expected owner/repo"})
 		return
 	}
-	rows, err := statedb.New(s.store.db).ListPushes(r.Context())
-	if err != nil {
-		fail(w, err)
-		return
-	}
+	ctx := r.Context()
+	q := statedb.New(s.store.db)
 	cutoff := pushCutoff(s.now())
-	pushes := []Push{}
-	for i := len(rows) - 1; i >= 0 && rows[i].ObservedAt > cutoff; i-- {
-		if repo != "" && rows[i].Repo != repo {
-			continue
-		}
-		push, err := decodePush(rows[i])
+	pushes := []pushSummary{}
+	if repo == "" {
+		rows, err := q.ListRecentPushes(ctx, cutoff)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		pushes = append(pushes, push)
+		for _, row := range rows {
+			pushes = append(pushes, summarizePush(row))
+		}
+	} else {
+		rows, err := q.ListRecentRepositoryPushes(ctx, statedb.ListRecentRepositoryPushesParams{Repo: repo, Cutoff: cutoff})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		for _, row := range rows {
+			pushes = append(pushes, summarizePush(statedb.ListRecentPushesRow(row)))
+		}
 	}
 	reply(w, 200, pushes)
+}
+
+type pushSummary struct {
+	Repo     string    `json:"repo"`
+	Ref      string    `json:"ref"`
+	SHA      string    `json:"sha"`
+	At       time.Time `json:"at"`
+	Provider string    `json:"provider,omitempty"`
+}
+
+func summarizePush(row statedb.ListRecentPushesRow) pushSummary {
+	return pushSummary{row.Repo, row.Ref, row.Sha, time.Unix(0, row.ObservedAt).UTC(), row.Provider}
 }
 
 type providerSummary struct {

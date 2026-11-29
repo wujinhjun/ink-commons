@@ -164,7 +164,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			"attention": 0, "review": 0, "dev": 0, "merge": 0, "inactive": 0,
 		}}
 		var daemon health
-		var work []workInput
+		var work []summaryInput
 		var runtime runtimeInfo
 		var repos []repository
 		requests := []struct {
@@ -172,7 +172,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			path string
 			dest any
 		}{{"health", "/healthz", &daemon}, {"runtime", "/v1/runtime", &runtime},
-			{"work", "/v1/work", &work}, {"repositories", "/v1/repositories", &repos}}
+			{"work", "/v1/work?view=summary", &work}, {"repositories", "/v1/repositories", &repos}}
 		failures := make([]error, len(requests))
 		var group sync.WaitGroup
 		for i, req := range requests {
@@ -197,8 +197,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		if failures[2] == nil {
 			for _, item := range work {
-				_, activity := item.events()
-				summary := item.summary(activity)
+				summary := item.summary()
 				view.Counts[summary.Bucket]++
 				view.Work = append(view.Work, summary)
 			}
@@ -273,16 +272,14 @@ func (s *Server) configuration(w http.ResponseWriter, r *http.Request) {
 func (s *Server) workspaces(w http.ResponseWriter, r *http.Request) {
 	const path = "/v1/workspaces"
 	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
-		var input workspaces[*routeInput]
+		var input workspaces
 		if err := s.get(ctx, path, &input); err != nil {
 			return result(nil, err)
 		}
-		view := workspaces[*route]{FullSlots: input.FullSlots, Allocations: make([]workspace[*route], 0, len(input.Allocations))}
-		for _, a := range input.Allocations {
-			view.Allocations = append(view.Allocations, workspace[*route]{a.ID, a.Repository, a.Kind, a.State,
-				a.Ref, a.Branch, a.Head, a.TaskID, s.route(a.Owner)})
+		for i := range input.Allocations {
+			input.Allocations[i].Provider = providerLabel(input.Allocations[i].Provider)
 		}
-		return result(view, nil)
+		return result(input, nil)
 	})
 }
 
@@ -293,16 +290,22 @@ func (s *Server) pushes(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/v1/pushes?" + url.Values{"repo": {repo}}.Encode()
 	s.query(w, r, path, snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
-		var input []push[*routeInput]
+		var input []push
 		if err := s.get(ctx, path, &input); err != nil {
 			return result(nil, err)
 		}
-		view := make([]push[*route], 0, len(input))
-		for _, p := range input {
-			view = append(view, push[*route]{p.Repo, p.Ref, p.SHA, p.At, s.route(p.Route)})
+		for i := range input {
+			input[i].Provider = providerLabel(input[i].Provider)
 		}
-		return result(view, nil)
+		return result(input, nil)
 	})
+}
+
+func providerLabel(name string) string {
+	if name != "" && !routeLabel.MatchString(name) {
+		return "[redacted]"
+	}
+	return name
 }
 
 func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
@@ -316,24 +319,31 @@ func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) selfCheck(w http.ResponseWriter, r *http.Request) {
 	const path = "/v1/self-check"
-	if !sameOrigin(r) {
-		apiError(w, 403, "Origin is not allowed")
-		return
-	}
 	if r.Method == http.MethodHead {
 		// HEAD can probe this route without asking the daemon to contact GitHub.
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	s.query(w, r, path, 0, 22*time.Second, func(ctx context.Context) snapshot {
-		var view struct {
-			Status string `json:"status"`
-		}
-		err := s.get(ctx, path, &view)
-		var upstream daemonError
-		if errors.As(err, &upstream) && upstream.status == http.StatusServiceUnavailable {
-			return makeSnapshot(502, nil, true, "Daemon self-check could not verify GitHub access")
-		}
-		return result(view, err)
-	})
+	if r.Header.Get("X-Ink-Self-Check") != "1" || !s.strictOrigin(r) {
+		apiError(w, 403, "A same-origin self-check request is required")
+		return
+	}
+	if retry := s.cache.beginSelfCheck(time.Now()); retry > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int((retry+time.Second-1)/time.Second)))
+		apiError(w, 429, "Self-check is cooling down or still running")
+		return
+	}
+	defer s.cache.finishSelfCheck()
+	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	defer cancel()
+	var view struct {
+		Status string `json:"status"`
+	}
+	err := s.get(ctx, path, &view)
+	var upstream daemonError
+	if errors.As(err, &upstream) && upstream.status == http.StatusServiceUnavailable {
+		writeSnapshot(w, r, makeSnapshot(502, nil, true, "Daemon self-check could not verify GitHub access"))
+		return
+	}
+	writeSnapshot(w, r, result(view, err))
 }

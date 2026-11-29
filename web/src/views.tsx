@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Query } from './api'
 import type { Config, Meta, Push, Repository, Runtime, Workspaces } from './types'
-import { Badge, Fields, QueryContent, RouteText, Table, datetime, empty, label, short } from './ui'
+import { Badge, Fields, QueryContent, Table, datetime, empty, label, short } from './ui'
 
 function configValue(value: unknown) {
   if (value === null) return 'Explicitly cleared'
@@ -55,7 +55,7 @@ export function WorkspacesView({query, repo}: {query: Query<Workspaces>; repo: s
       <Badge tone="review">{data.full_slots} Full slots per clone</Badge>
     </div>
     <Table name="Workspace allocations"
-      headers={['Allocation', 'Repository', 'Kind', 'State', 'Branch / ref', 'Head', 'Task', 'Owner']}
+      headers={['Allocation', 'Repository', 'Kind', 'State', 'Branch / ref', 'Head', 'Task', 'Provider']}
       emptyText="No workspace allocations for this selection."
       rows={data.allocations.filter(item => !repo || item.repository === repo).map(item => ({
         id: item.id,
@@ -63,7 +63,7 @@ export function WorkspacesView({query, repo}: {query: Query<Workspaces>; repo: s
           <code title={item.id}>{short(item.id)}</code>, item.repository || empty, label(item.kind),
           <Badge tone={item.state === 'active' ? 'merge' : 'neutral'}>{label(item.state)}</Badge>,
           <code>{item.branch || item.ref || empty}</code>, <code title={item.head}>{short(item.head)}</code>,
-          <code>{item.task_id || empty}</code>, <RouteText route={item.owner} />,
+          <code>{item.task_id || empty}</code>, item.provider || empty,
         ],
       }))} />
   </>}</QueryContent>
@@ -72,12 +72,12 @@ export function WorkspacesView({query, repo}: {query: Query<Workspaces>; repo: s
 export function PushesView({query}: {query: Query<Push[]>}) {
   return <QueryContent query={query}>{pushes => <>
     <div className="section-heading"><h2>Push observations</h2><Badge>Last 7 days</Badge></div>
-    <Table name="Push observations" headers={['Repository', 'Ref', 'Head', 'Observed', 'Route']}
+    <Table name="Push observations" headers={['Repository', 'Ref', 'Head', 'Observed', 'Provider']}
       emptyText="No push observations for this selection."
       rows={pushes.map((push, index) => ({
         id: `${push.repo}-${push.sha}-${push.at}-${index}`,
         cells: [push.repo, <code>{push.ref}</code>, <code title={push.sha}>{short(push.sha)}</code>,
-          datetime(push.at), <RouteText route={push.route} />],
+          datetime(push.at), push.provider || empty],
       }))} />
   </>}</QueryContent>
 }
@@ -91,7 +91,9 @@ export function RuntimeView({query, meta, unauthorized}: {query: Query<Runtime>;
     setController(request)
     setCheck({running: true})
     try {
-      const response = await fetch('/api/v1/self-check', {signal: request.signal})
+      const response = await fetch('/api/v1/self-check', {
+        method: 'POST', mode: 'same-origin', headers: {'X-Ink-Self-Check': '1'}, signal: request.signal,
+      })
       if (response.status === 401) {
         unauthorized()
         return

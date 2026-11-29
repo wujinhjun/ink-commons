@@ -83,6 +83,25 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && strings.EqualFold(u.Host, r.Host)
 }
 
+// Origin is required for browser actions that trigger external work.
+func (s *Server) strictOrigin(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 {
+		return false
+	}
+	u, err := url.Parse(origins[0])
+	scheme := "http"
+	if r.TLS != nil || (!s.external && s.auth.secure) {
+		scheme = "https"
+	}
+	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) &&
+		u.User == nil && u.Path == "" && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" &&
+		!strings.Contains(origins[0], "#")
+}
+
 func validCSRF(r *http.Request, active session) bool {
 	return active.csrf != "" && sameOrigin(r) &&
 		subtle.ConstantTimeCompare([]byte(active.csrf), []byte(r.Header.Get("X-CSRF-Token"))) == 1

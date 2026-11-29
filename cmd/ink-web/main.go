@@ -27,24 +27,32 @@ var (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run() error {
-	listen := flag.String("listen", web.DefaultListen, "dashboard listen address")
-	data := flag.String("data", "", "private daemon state directory (overrides INK_DATA_DIR)")
-	tokenEnv := flag.String("auth-token-env", "INK_WEB_TOKEN", "environment variable containing the dashboard access token")
-	secureCookie := flag.Bool("secure-cookie", false, "require HTTPS for session cookies")
-	trustedHost := flag.String("trusted-host", "", "exact public Host allowed through a trusted loopback reverse proxy")
-	version := flag.Bool("version", false, "print build version and revision")
-	flag.Parse()
+func run(args []string) error {
+	flags := flag.NewFlagSet("ink-web", flag.ContinueOnError)
+	listen := flags.String("listen", web.DefaultListen, "dashboard listen address")
+	data := flags.String("data", "", "private daemon state directory (overrides INK_DATA_DIR)")
+	tokenEnv := flags.String("auth-token-env", "INK_WEB_TOKEN", "environment variable containing the dashboard access token")
+	secureCookie := flags.Bool("secure-cookie", false, "require HTTPS for session cookies")
+	trustedHost := flags.String("trusted-host", "", "exact public Host allowed through a trusted loopback reverse proxy")
+	version := flags.Bool("version", false, "print build version and revision")
+	tlsCert := flags.String("tls-cert", "", "TLS certificate file (PEM)")
+	tlsKey := flags.String("tls-key", "", "TLS private key file (PEM)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
 	if *version {
 		fmt.Println(buildVersion, buildRevision)
 		return nil
 	}
-	if flag.NArg() != 0 {
+	if flags.NArg() != 0 {
 		return errors.New("unexpected dashboard arguments")
 	}
 	if host, port, err := net.SplitHostPort(*listen); err == nil && strings.EqualFold(host, "localhost") {
@@ -57,7 +65,7 @@ func run() error {
 	handler, err := web.New(web.Options{
 		Listen: *listen, Socket: filepath.Join(dir, "ink.sock"), Token: os.Getenv(*tokenEnv),
 		SecureCookie: *secureCookie, TrustedHost: *trustedHost, Assets: assets(),
-		Version: buildVersion, Revision: buildRevision,
+		Version: buildVersion, Revision: buildRevision, TLSCert: *tlsCert, TLSKey: *tlsKey,
 	})
 	if err != nil {
 		return fmt.Errorf("configure ink-web: %w (token environment variable: %s)", err, *tokenEnv)
@@ -85,7 +93,11 @@ func run() error {
 		}
 	}()
 	log.Printf("Ink Commons dashboard listening on %s", listener.Addr())
-	err = server.Serve(listener)
+	if *tlsCert != "" {
+		err = server.ServeTLS(listener, *tlsCert, *tlsKey)
+	} else {
+		err = server.Serve(listener)
+	}
 	stop()
 	<-shutdown
 	if errors.Is(err, http.ErrServerClosed) {

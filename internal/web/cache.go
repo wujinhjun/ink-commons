@@ -21,8 +21,32 @@ type cacheEntry struct {
 }
 
 type snapshotCache struct {
-	mu      sync.Mutex
-	entries map[string]*cacheEntry
+	mu               sync.Mutex
+	entries          map[string]*cacheEntry
+	selfCheckUntil   time.Time
+	selfCheckRunning bool
+}
+
+const selfCheckCooldown = 12 * time.Second
+
+func (c *snapshotCache) beginSelfCheck(now time.Time) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if wait := c.selfCheckUntil.Sub(now); wait > 0 {
+		return wait
+	}
+	if c.selfCheckRunning {
+		return time.Second
+	}
+	c.selfCheckUntil = now.Add(selfCheckCooldown)
+	c.selfCheckRunning = true
+	return 0
+}
+
+func (c *snapshotCache) finishSelfCheck() {
+	c.mu.Lock()
+	c.selfCheckRunning = false
+	c.mu.Unlock()
 }
 
 // Invalidate detaches active reads as well as stored snapshots. A read that

@@ -30,7 +30,7 @@ const workFixture = `{
 	"origin":{"session":"PRIVATE_RAW"},
 	"developer":{"github_login":"dev","github_command":"/PRIVATE_RAW","route":{"provider":"chat","target":"dev","session":"PRIVATE_RAW","parent":"PRIVATE_RAW"}},
 	"reviewer":{"github_login":"reviewer","github_command":"/PRIVATE_RAW"},
-	"execution_history":[{"role":"developer","sha":"one","review_id":4,"task_id":"dev-1","created_at":"2026-06-02T12:00:00Z","delivery":"accepted","runs":[{"state":"succeeded","number":1,"created_at":"2026-06-02T12:01:00Z","request":{"secret":"PRIVATE_RAW"}}]}],
+	"execution_history":[{"role":"developer","sha":"one","review_id":4,"task_id":"dev-1","created_at":"2026-06-02T12:00:00Z","delivery":"accepted","runs":[{"state":"unknown","attempt_id":"attempt-1","number":1,"created_at":"2026-06-02T12:01:00Z","request":{"secret":"PRIVATE_RAW"}}]}],
 	"task":{"role":"reviewer","sha":"two","task_id":"review-2","created_at":"2026-06-03T12:00:00Z","error":"PRIVATE_RAW",
 		"handoff":{"state":"blocked","claim_hash":"PRIVATE_RAW","verification":"PRIVATE_RAW","claimed_at":"2026-06-03T13:05:00Z","submitted_at":"2026-06-03T13:10:00Z",
 			"wake":{"attempts":2,"accepted_at":"2026-06-03T13:00:00Z","route":{"provider":"chat","target":"https://PRIVATE_RAW","session":"PRIVATE_RAW"},"request":{"secret":"PRIVATE_RAW"}}}},
@@ -38,7 +38,9 @@ const workFixture = `{
 	"auto_merges":[{"state":"blocked","method":"squash","sha":"two","review_id":9,"updated_at":"2026-06-04T13:00:00Z","reason":"PRIVATE_RAW"}],
 	"notifications":[{"state":"acknowledged","event":"review_approved","sha":"two","review_id":9,"started_at":"2026-06-04T12:30:00Z","route":{"session":"PRIVATE_RAW"}}],
 	"post_approval":[{"state":"failed","sha":"two","review_id":9,"started_at":"2026-06-04T14:00:00Z","hook":{"command":["/PRIVATE_RAW"]},"error":"PRIVATE_RAW"}],
-	"alerts":[{"code":"handoff_blocked","sha":"review-2","message":"PRIVATE_RAW","active":true,"created_at":"2026-06-03T14:00:00Z"}]
+	"alerts":[{"code":"handoff_blocked","sha":"two","task_id":"review-2","message":"PRIVATE_RAW","active":true,"created_at":"2026-06-03T14:00:00Z"},
+		{"code":"execution_unresolved","sha":"two","task_id":"dev-1","attempt_id":"attempt-1","active":true,"created_at":"2026-06-03T14:01:00Z"},
+		{"code":"legacy_unresolved","sha":"two","active":false,"created_at":"2026-06-03T14:02:00Z"}]
 }`
 
 func mockSocket(t *testing.T, handler http.Handler) string {
@@ -79,17 +81,23 @@ func fixtureHandler(t *testing.T, selfChecks *atomic.Int32) http.HandlerFunc {
 		case "/v1/runtime":
 			fmt.Fprint(w, `{"version":"v0.1","poll_seconds":60,"providers":[{"name":"chat","capabilities":["wake"],"url":"PRIVATE_RAW","token":"PRIVATE_RAW","token_env":"PRIVATE_RAW"}]}`)
 		case "/v1/work":
-			fmt.Fprintf(w, `[%s,
-				{"repo":"acme/project","pull_request":{"number":1,"updated_at":"2026-07-18T10:00:00Z"},"phase":"review_pending"},
-				{"repo":"acme/project","pull_request":{"number":2,"updated_at":"2026-07-19T10:00:00Z"},"phase":"review_pending"},
-				{"repo":"acme/project","pull_request":{"number":3},"phase":"changes_requested"},
-				{"repo":"acme/project","pull_request":{"number":4},"phase":"approved","merge_conflict":{"since":"2026-07-19T10:00:00Z"}},
-				{"repo":"acme/project","pull_request":{"number":5},"phase":"approved"},
-				{"repo":"acme/project","pull_request":{"number":6},"phase":"draft"},
-				{"repo":"acme/project","pull_request":{"number":7},"phase":"unclaimed"},
-				{"repo":"acme/project","pull_request":{"number":8},"phase":"merged"},
-				{"repo":"acme/project","pull_request":{"number":9},"phase":"closed"}
-			]`, workFixture)
+			if r.URL.RawQuery != "view=summary" {
+				t.Errorf("overview requested full work: %s", r.URL)
+				w.WriteHeader(500)
+				return
+			}
+			fmt.Fprint(w, `[
+				{"repo":"acme/project","number":42,"title":"Fix code","phase":"review_pending","workflow":"needs_attention","last_activity_at":"2026-06-04T14:00:00Z","alert_codes":["handoff_blocked","execution_unresolved"]},
+				{"repo":"acme/project","number":1,"last_activity_at":"2026-07-18T10:00:00Z","phase":"review_pending"},
+				{"repo":"acme/project","number":2,"last_activity_at":"2026-07-19T10:00:00Z","phase":"review_pending"},
+				{"repo":"acme/project","number":3,"phase":"changes_requested"},
+				{"repo":"acme/project","number":4,"phase":"approved","conflict":true,"last_activity_at":"2026-07-19T10:00:00Z"},
+				{"repo":"acme/project","number":5,"phase":"approved"},
+				{"repo":"acme/project","number":6,"phase":"draft"},
+				{"repo":"acme/project","number":7,"phase":"unclaimed"},
+				{"repo":"acme/project","number":8,"phase":"merged","alert_codes":["merge_notification_unresolved"]},
+				{"repo":"acme/project","number":9,"phase":"closed"}
+			]`)
 		case "/v1/work/acme/project/42":
 			fmt.Fprint(w, workFixture)
 		case "/v1/work/acme/project/404":
@@ -106,12 +114,12 @@ func fixtureHandler(t *testing.T, selfChecks *atomic.Int32) http.HandlerFunc {
 			if r.URL.RawQuery != "" {
 				t.Errorf("unexpected workspace query %s", r.URL.RawQuery)
 			}
-			fmt.Fprint(w, `{"full_slots":2,"allocations":[{"id":"alloc","repository":"acme/project","kind":"full","state":"active","task_id":"review-2","source":"/PRIVATE_RAW","git_common_dir":"/PRIVATE_RAW","path":"/PRIVATE_RAW","owner":{"provider":"chat","target":"dev","session":"PRIVATE_RAW"}}]}`)
+			fmt.Fprint(w, `{"full_slots":2,"allocations":[{"id":"alloc","repository":"acme/project","kind":"full","state":"active","task_id":"review-2","provider":"chat","source":"/PRIVATE_RAW","git_common_dir":"/PRIVATE_RAW","path":"/PRIVATE_RAW","owner":{"provider":"chat","target":"dev","session":"PRIVATE_RAW"}}]}`)
 		case "/v1/pushes":
 			if r.URL.Query().Get("repo") != "acme/project" {
 				t.Errorf("unexpected pushes query %s", r.URL.RawQuery)
 			}
-			fmt.Fprint(w, `[{"repo":"acme/project","ref":"fix","sha":"two","at":"2026-06-04T12:00:00Z","route":{"provider":"chat","target":"dev","session":"PRIVATE_RAW"}}]`)
+			fmt.Fprint(w, `[{"repo":"acme/project","ref":"fix","sha":"two","at":"2026-06-04T12:00:00Z","provider":"chat","route":{"provider":"chat","target":"dev","session":"PRIVATE_RAW"}}]`)
 		case "/v1/self-check":
 			if selfChecks.Add(1) == 1 {
 				fmt.Fprint(w, `{"status":"ok"}`)
@@ -184,8 +192,8 @@ func TestDashboardSocketProjection(t *testing.T) {
 	request(t, s, "HEAD", "/api/v1/meta", meta.Header().Get("ETag"), 304)
 	overview := request(t, s, "GET", "/api/v1/overview", "", 200)
 	board := responseData[overviewView](t, overview)
-	want := map[string]int{"attention": 1, "review": 2, "dev": 2, "merge": 1, "inactive": 4}
-	if !reflect.DeepEqual(board.Counts, want) || board.Work[0].Number != 42 || board.Work[1].Number != 4 || board.Work[2].Number != 2 || board.Work[3].Number != 1 ||
+	want := map[string]int{"attention": 2, "review": 2, "dev": 2, "merge": 1, "inactive": 3}
+	if !reflect.DeepEqual(board.Counts, want) || board.Work[0].Number != 42 || board.Work[1].Number != 8 || board.Work[1].Bucket != "attention" || board.Work[2].Number != 4 || board.Work[3].Number != 2 || board.Work[4].Number != 1 ||
 		board.Health.Gate != "open" || board.Runtime.Version != "v0.1" || len(board.Repositories) != 1 {
 		t.Fatalf("wrong overview: %s", overview.Body)
 	}
@@ -196,9 +204,15 @@ func TestDashboardSocketProjection(t *testing.T) {
 	path := "/api/v1/work/acme/project/42"
 	out := request(t, s, "GET", path, "", 200)
 	detail := responseData[workDetail](t, out)
-	if len(detail.Rounds) != 2 || detail.Rounds[0].Head != "one" || detail.Rounds[0].Events[0].ReviewID != 4 ||
+	if len(detail.Rounds) != 3 || detail.Rounds[0].Head != "one" || detail.Rounds[0].Events[0].ReviewID != 4 ||
 		!detail.Rounds[1].Current || detail.Developer.Route.SessionID == "" || detail.Task.Wake.Attempts != 2 ||
 		detail.Task.Wake.Route.Target != "[redacted]" || detail.Task.HandoffState != "blocked" || !detail.Task.HasError {
+		t.Fatal(out.Body)
+	}
+	olderAlert := detail.Rounds[0].Events[3]
+	unknown := detail.Rounds[2]
+	if olderAlert.State != "execution_unresolved" || olderAlert.AttemptID != "attempt-1" ||
+		unknown.Head != "" || unknown.Current || len(unknown.Events) != 1 || unknown.Events[0].State != "legacy_unresolved" {
 		t.Fatal(out.Body)
 	}
 	var kinds []string
@@ -210,7 +224,7 @@ func TestDashboardSocketProjection(t *testing.T) {
 			kinds = append(kinds, event.Kind)
 		}
 	}
-	wantKinds := []string{"review", "task", "attempt", "task", "wake", "handoff", "handoff", "alert", "review", "notification", "auto_merge", "post_approval"}
+	wantKinds := []string{"review", "task", "attempt", "alert", "task", "wake", "handoff", "handoff", "alert", "review", "notification", "auto_merge", "post_approval", "alert"}
 	if !reflect.DeepEqual(kinds, wantKinds) {
 		t.Fatalf("timeline: %v, want %v", kinds, wantKinds)
 	}
@@ -240,25 +254,46 @@ func TestDashboardSocketProjection(t *testing.T) {
 		config.Values["task_blocked"] != nil || config.Values["reviewer_command"].(map[string]any)["configured"] != true {
 		t.Fatal(config)
 	}
-	workspaces := responseData[workspaces[*route]](t, request(t, s, "GET", "/api/v1/workspaces", "", 200))
-	pushes := responseData[[]push[*route]](t, request(t, s, "GET", "/api/v1/pushes?repo=acme/project", "", 200))
+	workspaces := responseData[workspaces](t, request(t, s, "GET", "/api/v1/workspaces", "", 200))
+	pushes := responseData[[]push](t, request(t, s, "GET", "/api/v1/pushes?repo=acme/project", "", 200))
 	if workspaces.FullSlots != 2 || workspaces.Allocations[0].TaskID != "review-2" ||
-		pushes[0].Route.SessionID != detail.Developer.Route.SessionID {
+		workspaces.Allocations[0].Provider != "chat" || pushes[0].Provider != "chat" {
 		t.Fatal(workspaces, pushes)
 	}
 	if selfChecks.Load() != 0 {
 		t.Fatal("dashboard polling triggered self-check")
 	}
 	request(t, s, "HEAD", "/api/v1/self-check", "", 200)
-	crossSite := httptest.NewRequest("GET", "http://127.0.0.1/api/v1/self-check", nil)
-	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
-	rejected := httptest.NewRecorder()
-	s.ServeHTTP(rejected, crossSite)
-	if rejected.Code != 403 {
-		t.Fatal(rejected.Code, rejected.Body)
+	check := func(origin, site, marker string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://127.0.0.1/api/v1/self-check", nil)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Sec-Fetch-Site", site)
+		r.Header.Set("X-Ink-Self-Check", marker)
+		out := httptest.NewRecorder()
+		s.ServeHTTP(out, r)
+		if out.Code != status {
+			t.Fatalf("self-check origin=%q site=%q marker=%q: %d, want %d", origin, site, marker, out.Code, status)
+		}
+		return out
 	}
-	request(t, s, "GET", "/api/v1/self-check", "", 200)
-	request(t, s, "GET", "/api/v1/self-check", "", 502)
+	const origin = "http://127.0.0.1"
+	check("", "same-origin", "1", 403)
+	check(origin, "same-site", "1", 403)
+	check(origin, "cross-site", "1", 403)
+	check("https://127.0.0.1", "same-origin", "1", 403)
+	check("http://example.com", "", "1", 403)
+	check(origin, "same-origin", "", 403)
+	check(origin, "same-origin", "1", 200)
+	if rejected := check(origin, "same-origin", "1", 429); rejected.Header().Get("Retry-After") == "" {
+		t.Fatal("cooldown did not report Retry-After")
+	}
+	s.cache.Invalidate()
+	check(origin, "same-origin", "1", 429)
+	s.cache.mu.Lock()
+	s.cache.selfCheckUntil = time.Now().Add(-time.Second)
+	s.cache.mu.Unlock()
+	check(origin, "", "1", 502)
 	if selfChecks.Load() != 2 {
 		t.Fatal(selfChecks.Load())
 	}
@@ -272,7 +307,7 @@ func TestDashboardAuth(t *testing.T) {
 		t.Fatal("IPv6 wildcard without token accepted")
 	}
 	socket := mockSocket(t, fixtureHandler(t, new(atomic.Int32)))
-	s := dashboard(t, Options{Listen: "0.0.0.0:8790", Socket: socket, Token: "access-key", SecureCookie: true})
+	s := dashboard(t, Options{Listen: "0.0.0.0:8790", Socket: socket, Token: "access-key", TLSCert: "cert.pem", TLSKey: "key.pem"})
 	server := httptest.NewTLSServer(s)
 	t.Cleanup(server.Close)
 	client := server.Client()
@@ -331,7 +366,7 @@ func TestDashboardAuth(t *testing.T) {
 	if out.Code != 401 {
 		t.Fatal("logged-out session was still usable")
 	}
-	local := dashboard(t, Options{Socket: socket, TrustedHost: "dashboard.example"})
+	local := dashboard(t, Options{Socket: socket, Token: "access-key", TrustedHost: "dashboard.example"})
 	for host, want := range map[string]int{"evil.example": 403, "dashboard.example": 200, "[::1]:8790": 200, "localhost:8790": 200} {
 		r := httptest.NewRequest("GET", "http://"+host+"/api/v1/meta", nil)
 		out := httptest.NewRecorder()
@@ -420,8 +455,74 @@ func TestDashboardCacheAndOffline(t *testing.T) {
 	}
 }
 
-func TestWritableGateDefaultsClosed(t *testing.T) {
-	s := dashboard(t, Options{})
-	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("mutation passed the v1 gate") })
-	request(t, s.requireWritable(next), "POST", "/future-write", "", 405)
+func TestFutureWriteRoute(t *testing.T) {
+	var reads atomic.Int32
+	socket := mockSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"poll_seconds":%d}`, reads.Add(1))
+	}))
+	s := dashboard(t, Options{Socket: socket, Token: "token", TrustedHost: "dashboard.example", SecureCookie: true})
+	const origin = "https://dashboard.example"
+	const path = "/api/v2/work"
+	var writes int
+	s.mux.Handle(path, methods("POST", s.requireWritable(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("fail") {
+			apiError(w, 409, "conflict")
+			return
+		}
+		writes++
+		w.WriteHeader(http.StatusNoContent)
+	}))))
+	login := httptest.NewRequest("POST", "http://dashboard.example/api/v1/auth/login", strings.NewReader(`{"token":"token"}`))
+	login.Header.Set("Content-Type", "application/json")
+	login.Header.Set("Origin", origin)
+	loggedIn := httptest.NewRecorder()
+	s.ServeHTTP(loggedIn, login)
+	if loggedIn.Code != 204 {
+		t.Fatal(loggedIn.Code, loggedIn.Body)
+	}
+	cookie := loggedIn.Result().Cookies()[0]
+	login.AddCookie(cookie)
+	session, ok := s.auth.session(login)
+	if !ok {
+		t.Fatal("missing session")
+	}
+	write := func(host, query string, authenticated bool, csrf, requestOrigin string, status int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://"+host+path+query, nil)
+		if authenticated {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("X-CSRF-Token", csrf)
+		r.Header.Set("Origin", requestOrigin)
+		out := httptest.NewRecorder()
+		s.ServeHTTP(out, r)
+		if out.Code != status {
+			t.Fatalf("write: %d, want %d: %s", out.Code, status, out.Body)
+		}
+	}
+	write("evil.example", "", true, session.csrf, origin, 403)
+	write("dashboard.example", "", false, session.csrf, origin, 401)
+	write("dashboard.example", "", true, "", origin, 403)
+	write("dashboard.example", "", true, session.csrf, "", 403)
+	write("dashboard.example", "", true, session.csrf, "http://dashboard.example", 403)
+	write("dashboard.example", "", true, session.csrf, origin, 405)
+	s.writable = true
+	read := func(want string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "http://dashboard.example/api/v1/runtime", nil)
+		r.AddCookie(cookie)
+		out := httptest.NewRecorder()
+		s.ServeHTTP(out, r)
+		if out.Code != 200 || !strings.Contains(out.Body.String(), want) {
+			t.Fatal(out.Code, out.Body)
+		}
+	}
+	read(`"poll_seconds":1`)
+	write("dashboard.example", "?fail", true, session.csrf, origin, 409)
+	read(`"poll_seconds":1`)
+	write("dashboard.example", "", true, session.csrf, origin, 204)
+	read(`"poll_seconds":2`)
+	if writes != 1 {
+		t.Fatalf("writes=%d", writes)
+	}
 }

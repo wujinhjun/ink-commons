@@ -43,7 +43,7 @@ func TestGlobalWorkspaceInventory(t *testing.T) {
 	}
 	for _, row := range []WorkspaceAllocation{
 		{ID: "old", Path: "/missing/first", State: "released"},
-		{ID: "new", Path: "/missing/first", State: "active", TaskID: "task"},
+		{ID: "new", Path: "/missing/first", State: "active", TaskID: "task", Owner: &execution.Route{Provider: "chat", Target: "PRIVATE_TARGET", Session: "PRIVATE_SESSION", Parent: "PRIVATE_PARENT"}},
 		{ID: "released", Path: "/missing/second", State: "released"},
 		{ID: "removed", Path: "/missing/second", State: "removed"},
 	} {
@@ -53,8 +53,14 @@ func TestGlobalWorkspaceInventory(t *testing.T) {
 		}
 	}
 	got := read("/v1/workspaces?repo=")
-	if len(got) != 1 || got[0].ID != "new" || got[0].TaskID != "task" || got[0].Repository != "acme/repo" {
+	if len(got) != 1 || got[0].ID != "new" || got[0].TaskID != "task" || got[0].Repository != "acme/repo" || got[0].Provider != "chat" {
 		t.Fatal(got)
+	}
+	global := lifecycleRequest(t, s, "GET", "/v1/workspaces", "", 200).Body.String()
+	for _, private := range []string{"PRIVATE_", `"path"`, `"source"`, `"git_common_dir"`, `"request_id"`, `"owner"`} {
+		if strings.Contains(global, private) {
+			t.Fatalf("global allocation exposed %q: %s", private, global)
+		}
 	}
 	path := "/v1/workspaces?repo=" + source
 	if os.Geteuid() == 0 {
@@ -62,7 +68,7 @@ func TestGlobalWorkspaceInventory(t *testing.T) {
 		return
 	}
 	old := lifecycleRequest(t, s, "GET", path, "", 200).Body.String()
-	if !strings.Contains(old, `"worktrees"`) || !strings.Contains(old, `"id":"new"`) || strings.Contains(old, "full_slots") {
+	if !strings.Contains(old, `"worktrees"`) || !strings.Contains(old, `"id":"new"`) || !strings.Contains(old, "PRIVATE_SESSION") || strings.Contains(old, "full_slots") {
 		t.Fatal(old)
 	}
 }
@@ -72,14 +78,14 @@ func TestListPushesReadOnly(t *testing.T) {
 	s, _ := centralConfigService(t, Config{Now: func() time.Time { return now }, ConfigOnly: true}, nil)
 	rows := []Push{
 		{Repo: "acme/project", Ref: "expired", At: now.Add(-7 * 24 * time.Hour)},
-		{Repo: "acme/project", Ref: "old", At: now.Add(-time.Hour)},
+		{Repo: "acme/project", Ref: "old", At: now.Add(-time.Hour), Route: execution.Route{Provider: "chat", Target: "PRIVATE_TARGET", Session: "PRIVATE_SESSION", Parent: "PRIVATE_PARENT"}},
 		{Repo: "acme/other", Ref: "new", At: now},
 	}
 	if err := s.store.savePushes(rows, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for filter, want := range map[string][]string{"": {"new", "old"}, "?repo=ACME/PROJECT": {"old"}, "?repo=acme/empty": {}} {
-		var pushes []Push
+		var pushes []pushSummary
 		out := lifecycleRequest(t, s, "GET", "/v1/pushes"+filter, "", 200)
 		if err := json.Unmarshal(out.Body.Bytes(), &pushes); err != nil || pushes == nil {
 			t.Fatalf("pushes: %s (%v)", out.Body, err)
@@ -87,6 +93,12 @@ func TestListPushesReadOnly(t *testing.T) {
 		refs := []string{}
 		for _, push := range pushes {
 			refs = append(refs, push.Ref)
+			if push.Ref == "old" && push.Provider != "chat" {
+				t.Fatal(out.Body)
+			}
+		}
+		if strings.Contains(out.Body.String(), "PRIVATE_") || strings.Contains(out.Body.String(), `"route"`) {
+			t.Fatalf("push observation exposed the route: %s", out.Body)
 		}
 		if !reflect.DeepEqual(refs, want) {
 			t.Fatalf("%q: %v, want %v", filter, refs, want)

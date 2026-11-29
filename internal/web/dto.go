@@ -163,7 +163,7 @@ func (s *Server) config(input configInput, repo string, effective bool) configVi
 	return view
 }
 
-type workspace[T any] struct {
+type workspace struct {
 	ID         string `json:"id"`
 	Repository string `json:"repository,omitempty"`
 	Kind       string `json:"kind"`
@@ -172,20 +172,20 @@ type workspace[T any] struct {
 	Branch     string `json:"branch,omitempty"`
 	Head       string `json:"head"`
 	TaskID     string `json:"task_id,omitempty"`
-	Owner      T      `json:"owner,omitempty"`
+	Provider   string `json:"provider,omitempty"`
 }
 
-type workspaces[T any] struct {
-	FullSlots   int            `json:"full_slots"`
-	Allocations []workspace[T] `json:"allocations"`
+type workspaces struct {
+	FullSlots   int         `json:"full_slots"`
+	Allocations []workspace `json:"allocations"`
 }
 
-type push[T any] struct {
-	Repo  string    `json:"repo"`
-	Ref   string    `json:"ref"`
-	SHA   string    `json:"sha"`
-	At    time.Time `json:"at"`
-	Route T         `json:"route"`
+type push struct {
+	Repo     string    `json:"repo"`
+	Ref      string    `json:"ref"`
+	SHA      string    `json:"sha"`
+	At       time.Time `json:"at"`
+	Provider string    `json:"provider,omitempty"`
 }
 
 type workInput struct {
@@ -254,6 +254,7 @@ type taskInput struct {
 	Preparation *wakeInput    `json:"preparation"`
 	Conflict    *struct{}     `json:"conflict_base"`
 	Runs        []struct {
+		ID     string    `json:"attempt_id"`
 		At     time.Time `json:"created_at"`
 		End    time.Time `json:"ended_at"`
 		State  string    `json:"state"`
@@ -353,6 +354,7 @@ type reviewInput struct {
 }
 
 type operation struct {
+	EventID    string    `json:"event_id"`
 	State      string    `json:"state"`
 	SHA        string    `json:"sha"`
 	ReviewID   int64     `json:"review_id"`
@@ -368,7 +370,16 @@ type operation struct {
 	Error      string    `json:"error"`
 }
 
+type alertTarget struct {
+	TaskID    string `json:"task_id,omitempty"`
+	AttemptID string `json:"attempt_id,omitempty"`
+	ReviewID  int64  `json:"review_id,omitempty"`
+	EventID   string `json:"event_id,omitempty"`
+	TargetSHA string `json:"target_sha,omitempty"`
+}
+
 type alert struct {
+	alertTarget
 	Code   string    `json:"code"`
 	SHA    string    `json:"sha"`
 	Active bool      `json:"active"`
@@ -399,21 +410,40 @@ func (w workInput) summary(activity time.Time) workSummary {
 			result.AlertCodes = append(result.AlertCodes, notice.Code)
 		}
 	}
-	switch {
-	case w.Phase == "merged" || w.Phase == "closed" || w.Phase == "draft" || w.Phase == "unclaimed":
-		result.Bucket = "inactive"
-	case w.Workflow.State == "needs_attention" || len(result.AlertCodes) != 0:
-		result.Bucket = "attention"
-	case result.Conflict || w.Phase == "changes_requested":
-		result.Bucket = "dev"
-	case w.Phase == "approved":
-		result.Bucket = "merge"
-	case w.Phase == "review_pending":
-		result.Bucket = "review"
-	default:
-		result.Bucket = "inactive"
-	}
+	result.Bucket = result.bucket()
 	return result
+}
+
+type summaryInput struct {
+	workSummary
+	LastActivity time.Time `json:"last_activity_at"`
+}
+
+func (w summaryInput) summary() workSummary {
+	result := w.workSummary
+	result.Activity = w.LastActivity
+	if result.AlertCodes == nil {
+		result.AlertCodes = []string{}
+	}
+	result.Bucket = result.bucket()
+	return result
+}
+
+func (w workSummary) bucket() string {
+	switch {
+	case w.Workflow == "needs_attention" || len(w.AlertCodes) != 0:
+		return "attention"
+	case w.Phase == "merged" || w.Phase == "closed" || w.Phase == "draft" || w.Phase == "unclaimed":
+		return "inactive"
+	case w.Conflict || w.Phase == "changes_requested":
+		return "dev"
+	case w.Phase == "approved":
+		return "merge"
+	case w.Phase == "review_pending":
+		return "review"
+	default:
+		return "inactive"
+	}
 }
 
 type workDetail struct {

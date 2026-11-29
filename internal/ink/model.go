@@ -105,7 +105,16 @@ type Task struct {
 	Attempts           int                 `json:"attempts"`
 }
 
+type AlertTarget struct {
+	TaskID    string `json:"task_id,omitempty"`
+	AttemptID string `json:"attempt_id,omitempty"`
+	ReviewID  int64  `json:"review_id,omitempty"`
+	EventID   string `json:"event_id,omitempty"`
+	TargetSHA string `json:"target_sha,omitempty"`
+}
+
 type Alert struct {
+	AlertTarget
 	ID        string    `json:"id"`
 	Code      string    `json:"code"`
 	Message   string    `json:"message"`

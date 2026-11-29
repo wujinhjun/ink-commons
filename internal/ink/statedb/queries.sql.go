@@ -233,6 +233,97 @@ func (q *Queries) ListPushes(ctx context.Context) ([]Push, error) {
 	return items, nil
 }
 
+const listRecentPushes = `-- name: ListRecentPushes :many
+SELECT repo, ref, sha, observed_at, CAST(COALESCE(route ->> '$.provider', '') AS TEXT) AS provider
+FROM pushes WHERE observed_at > ?1
+ORDER BY observed_at DESC, repo DESC, ref DESC, sha DESC, route DESC
+`
+
+type ListRecentPushesRow struct {
+	Repo       string
+	Ref        string
+	Sha        string
+	ObservedAt int64
+	Provider   string
+}
+
+func (q *Queries) ListRecentPushes(ctx context.Context, cutoff int64) ([]ListRecentPushesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentPushes, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentPushesRow
+	for rows.Next() {
+		var i ListRecentPushesRow
+		if err := rows.Scan(
+			&i.Repo,
+			&i.Ref,
+			&i.Sha,
+			&i.ObservedAt,
+			&i.Provider,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentRepositoryPushes = `-- name: ListRecentRepositoryPushes :many
+SELECT repo, ref, sha, observed_at, CAST(COALESCE(route ->> '$.provider', '') AS TEXT) AS provider
+FROM pushes WHERE repo = ?1 AND observed_at > ?2
+ORDER BY observed_at DESC, repo DESC, ref DESC, sha DESC, route DESC
+`
+
+type ListRecentRepositoryPushesParams struct {
+	Repo   string
+	Cutoff int64
+}
+
+type ListRecentRepositoryPushesRow struct {
+	Repo       string
+	Ref        string
+	Sha        string
+	ObservedAt int64
+	Provider   string
+}
+
+func (q *Queries) ListRecentRepositoryPushes(ctx context.Context, arg ListRecentRepositoryPushesParams) ([]ListRecentRepositoryPushesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentRepositoryPushes, arg.Repo, arg.Cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentRepositoryPushesRow
+	for rows.Next() {
+		var i ListRecentRepositoryPushesRow
+		if err := rows.Scan(
+			&i.Repo,
+			&i.Ref,
+			&i.Sha,
+			&i.ObservedAt,
+			&i.Provider,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRepositoryWork = `-- name: ListRepositoryWork :many
 SELECT revision, payload FROM work_items WHERE repo = ?
 `

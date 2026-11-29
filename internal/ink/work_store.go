@@ -125,6 +125,9 @@ func writeWork(tx *sql.Tx, work *Work) (int64, error) {
 			}
 		}
 	}
+	if err := writeWorkSummary(tx, work, params.Revision); err != nil {
+		return 0, err
+	}
 	return params.Revision, nil
 }
 
