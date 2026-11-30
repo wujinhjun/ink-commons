@@ -53,10 +53,11 @@ type workspaceRequest struct {
 
 var workspaceKey = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
-func readWorkspace(row interface{ Scan(...any) error }) (WorkspaceAllocation, error) {
+func readWorkspace(row interface{ Scan(...any) error }, extra ...any) (WorkspaceAllocation, error) {
 	var a WorkspaceAllocation
 	var route string
-	err := row.Scan(&a.ID, &a.RequestID, &a.Common, &a.Source, &a.Path, &a.Kind, &a.Preference, &a.Ref, &a.Branch, &a.Head, &a.Previous, &a.State, &route, &a.TaskID)
+	columns := []any{&a.ID, &a.RequestID, &a.Common, &a.Source, &a.Path, &a.Kind, &a.Preference, &a.Ref, &a.Branch, &a.Head, &a.Previous, &a.State, &route, &a.TaskID}
+	err := row.Scan(append(columns, extra...)...)
 	if err == nil {
 		err = json.Unmarshal([]byte(route), &a.Owner)
 	}
@@ -64,6 +65,10 @@ func readWorkspace(row interface{ Scan(...any) error }) (WorkspaceAllocation, er
 }
 
 func (s *Service) workspaces(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Query().Get("repo") == "" {
+		s.globalWorkspaces(w, r)
+		return
+	}
 	// Git reads repository configuration and can run configured filters. Workspace
 	// operations are available only in the unprivileged user's daemon.
 	if os.Geteuid() == 0 {

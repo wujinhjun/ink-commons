@@ -66,3 +66,13 @@ WHERE state IN ('preparing', 'active');
 
 -- name: HasRuntimeConfig :one
 SELECT EXISTS (SELECT 1 FROM runtime_config WHERE scope = ?);
+
+-- name: ListRecentPushes :many
+SELECT repo, ref, sha, observed_at, CAST(COALESCE(route ->> '$.provider', '') AS TEXT) AS provider
+FROM pushes WHERE observed_at > sqlc.arg(cutoff)
+ORDER BY observed_at DESC, repo DESC, ref DESC, sha DESC, route DESC;
+
+-- name: ListRecentRepositoryPushes :many
+SELECT repo, ref, sha, observed_at, CAST(COALESCE(route ->> '$.provider', '') AS TEXT) AS provider
+FROM pushes WHERE repo = sqlc.arg(repo) AND observed_at > sqlc.arg(cutoff)
+ORDER BY observed_at DESC, repo DESC, ref DESC, sha DESC, route DESC;

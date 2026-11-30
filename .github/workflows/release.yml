@@ -5,21 +5,80 @@ on:
     tags: ['v[0-9]*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  web-assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      web-dist-sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - run: make web-build
+      - name: Package and hash the web assets
+        id: package
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/web-dist.tar"
+          (cd web/dist && find . -mindepth 1 -printf '%P\0') | LC_ALL=C sort -z |
+            tar --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu \
+              --mode='a=,a=rX,u+w,a-s,-t' -cf "$archive" -C web/dist --null --no-recursion -T -
+          digest=$(sha256sum < "$archive")
+          printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-dist-${{ github.sha }}
+          path: ${{ runner.temp }}/web-dist.tar
+          if-no-files-found: error
+          retention-days: 1
+
   release:
+    needs: web-assets
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.x'
           cache-dependency-path: go.sum
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: web-dist-${{ github.sha }}
+          path: ${{ runner.temp }}/web-assets
+      - name: Verify and extract the web assets
+        shell: bash
+        env:
+          WEB_DIST_SHA256: ${{ needs.web-assets.outputs.web-dist-sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/web-assets/web-dist.tar"
+          if [[ ! "$WEB_DIST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Missing or invalid web asset SHA-256" >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "$WEB_DIST_SHA256" "$archive" | sha256sum --check --strict
+          umask 022
+          staging=$(mktemp -d web/.web-dist.XXXXXXXX)
+          trap 'rm -rf -- "$staging"' EXIT
+          mkdir "$staging/dist"
+          go run ./scripts/extract-web-dist.go "$archive" "$staging/dist"
+          mv -T -- "$staging/dist" web/dist
       - name: Publish tagged release
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

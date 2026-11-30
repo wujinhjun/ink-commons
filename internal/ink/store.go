@@ -168,6 +168,9 @@ func writeSchema(path string) error {
 	if _, err := tx.Exec(stateSchema); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(workSummarySchema); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return err
 	}

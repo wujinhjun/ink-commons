@@ -70,6 +70,10 @@ func NewService(config Config, path string, providers map[string]execution.Execu
 	if err != nil {
 		return nil, err
 	}
+	if err := store.initializeWorkSummaries(logger); err != nil {
+		store.db.Close()
+		return nil, fmt.Errorf("initialize dashboard summaries: %w", err)
+	}
 	if err := store.initializeConfig(config); err != nil {
 		store.db.Close()
 		return nil, err

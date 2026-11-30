@@ -397,12 +397,12 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 		case "claimed":
 			w.Workflow = Workflow{State: "waiting_handoff", Reason: "Agent owns task " + t.ID + "; waiting for explicit handoff"}
 			if now.Sub(h.ClaimedAt) >= time.Duration(c.ExecutionSeconds)*time.Second {
-				w.raiseAlert("handoff_overdue", t.ID, "Task handoff is overdue; ownership retained, no automatic code retry", now)
+				w.raiseAlert("handoff_overdue", t.ID, "Task handoff is overdue; ownership retained, no automatic code retry", AlertTarget{TaskID: t.ID}, now)
 			}
 		case "submitted":
 			w.Workflow = Workflow{State: "verifying_handoff", Reason: h.Verification}
 		case "blocked":
-			w.raiseAlert("handoff_blocked", t.ID, h.Verification, now)
+			w.raiseAlert("handoff_blocked", t.ID, h.Verification, AlertTarget{TaskID: t.ID}, now)
 		case "pending":
 			if w.Task == t {
 				state := "waiting_claim"
@@ -426,7 +426,7 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 					}
 				}
 				if h.Wake.Error != "" {
-					w.raiseAlert("task_wake_unresolved", t.ID, h.Wake.Error, now)
+					w.raiseAlert("task_wake_unresolved", t.ID, h.Wake.Error, AlertTarget{TaskID: t.ID}, now)
 				}
 				if h.Wake.Preparation == "preparing" {
 					message := "Conversation allocation is unresolved. Verify and bind an existing session."
@@ -438,7 +438,7 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 					} else if h.Wake.canRecover() {
 						message = "Conversation allocation is unresolved. The adapter will look up the original allocation."
 					}
-					w.raiseAlert("task_preparation_unknown", t.ID, message, now)
+					w.raiseAlert("task_preparation_unknown", t.ID, message, AlertTarget{TaskID: t.ID}, now)
 				}
 			}
 		}
