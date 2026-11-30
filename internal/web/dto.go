@@ -444,11 +444,7 @@ type overviewInput struct {
 	Alerts        []alert         `json:"alerts"`
 }
 
-func projectWorkSummary(data []byte) (workSummary, error) {
-	var input overviewInput
-	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&input); err != nil {
-		return workSummary{}, err
-	}
+func (input *overviewInput) project() (workSummary, error) {
 	// Older daemons ignore view=summary and return full Work records.
 	if input.Pull != nil {
 		var wf workflowInput

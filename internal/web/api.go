@@ -78,20 +78,34 @@ func decodeWorkOverview(ctx context.Context, src io.Reader, dst *[]workSummary) 
 	}
 	refill()
 	var work []workSummary
-	var raw json.RawMessage
 	for decoder.More() {
 		if ctx.Err() != nil {
 			return daemonError{0}
 		}
-		if len(work) == maxWorkRecords || decoder.Decode(&raw) != nil || len(raw) > maxWorkRecord {
+		if len(work) == maxWorkRecords {
 			return daemonError{502}
 		}
-		summary, err := projectWorkSummary(raw)
+		start := decoder.InputOffset()
+		var item overviewInput
+		if err := decoder.Decode(&item); err != nil {
+			return daemonError{502}
+		}
+		next := decoder.InputOffset()
+		limit := int64(maxWorkRecord)
+		if len(work) > 0 {
+			// Compact JSON arrays include a leading comma before subsequent elements.
+			limit++
+		}
+		if next-start > limit {
+			return daemonError{502}
+		}
+		summary, err := item.project()
 		if err != nil {
 			return daemonError{502}
 		}
 		work = append(work, summary)
-		refill()
+		limited.N += next - offset
+		offset = next
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
 		return daemonError{502}

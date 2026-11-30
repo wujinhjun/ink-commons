@@ -348,17 +348,21 @@ func TestOverviewWithLegacyDaemon(t *testing.T) {
 
 func TestOverviewWorkResponseLimits(t *testing.T) {
 	t.Run("large legacy list", func(t *testing.T) {
-		const records = 20
-		// Legacy execution history includes full request payloads. Use ~2 MiB
-		// per record so the total response exceeds 32 MiB while keeping per-item
-		// decode overhead well within the 10s work timeout under -race on CI.
+		const records = 11
+		// Legacy execution history includes full request payloads. Stream ~3 MiB
+		// per record so the total response exceeds 32 MiB without duplicating
+		// megabyte buffers per iteration under -race.
 		record := strings.Replace(workFixture, `"secret":"PRIVATE_RAW"`,
-			`"feedback":"PRIVATE_RAW`+strings.Repeat("x", 2<<20)+`"`, 1)
+			`"feedback":"PRIVATE_RAW`+strings.Repeat("x", 3<<20)+`"`, 1)
 		if len(record) >= maxWorkRecord {
 			t.Fatalf("legacy record fixture %d must stay below %d", len(record), maxWorkRecord)
 		}
 		if len(record)*records <= 32<<20 {
 			t.Fatal("legacy response fixture must exceed 32 MiB")
+		}
+		prefix, suffix, ok := strings.Cut(record, `"number":42`)
+		if !ok {
+			t.Fatal("missing number placeholder in work fixture")
 		}
 		board := workOverviewFromMock(t, func(w io.Writer) {
 			io.WriteString(w, "[")
@@ -366,8 +370,13 @@ func TestOverviewWorkResponseLimits(t *testing.T) {
 				if i != 0 {
 					io.WriteString(w, ",")
 				}
-				item := strings.Replace(record, `"number":42`, fmt.Sprintf(`"number":%d`, i+1), 1)
-				if _, err := io.WriteString(w, item); err != nil {
+				if _, err := io.WriteString(w, prefix); err != nil {
+					return
+				}
+				if _, err := fmt.Fprintf(w, `"number":%d`, i+1); err != nil {
+					return
+				}
+				if _, err := io.WriteString(w, suffix); err != nil {
 					return
 				}
 			}
@@ -375,6 +384,39 @@ func TestOverviewWorkResponseLimits(t *testing.T) {
 		})
 		if len(board.Unavailable) != 0 || len(board.Work) != records || board.Counts["attention"] != records {
 			t.Fatalf("unexpected legacy board: work=%d counts=%v unavailable=%v", len(board.Work), board.Counts, board.Unavailable)
+		}
+	})
+	t.Run("exact record boundary", func(t *testing.T) {
+		sizedRecord := func(target int) string {
+			base := strings.Replace(workFixture, `"secret":"PRIVATE_RAW"`, `"feedback":""`, 1)
+			pad := target - len(base)
+			if pad < 0 {
+				t.Fatalf("base fixture %d exceeds target %d", len(base), target)
+			}
+			return strings.Replace(base, `"feedback":""`, `"feedback":"`+strings.Repeat("x", pad)+`"`, 1)
+		}
+		exact := sizedRecord(maxWorkRecord)
+		if len(exact) != maxWorkRecord {
+			t.Fatalf("exact fixture length %d != %d", len(exact), maxWorkRecord)
+		}
+		board := workOverviewFromMock(t, func(w io.Writer) {
+			io.WriteString(w, "[")
+			io.WriteString(w, exact)
+			io.WriteString(w, ",")
+			io.WriteString(w, exact)
+			io.WriteString(w, "]")
+		})
+		if len(board.Unavailable) != 0 || len(board.Work) != 2 {
+			t.Fatalf("exact 4 MiB records rejected: %+v", board)
+		}
+		over := sizedRecord(maxWorkRecord + 1)
+		rejected := workOverviewFromMock(t, func(w io.Writer) {
+			io.WriteString(w, "["+workFixture+",")
+			io.WriteString(w, over)
+			io.WriteString(w, "]")
+		})
+		if !reflect.DeepEqual(rejected.Unavailable, []string{"work"}) || len(rejected.Work) != 0 {
+			t.Fatalf("4 MiB + 1 record was not rejected: %+v", rejected)
 		}
 	})
 	t.Run("oversized legacy record", func(t *testing.T) {
