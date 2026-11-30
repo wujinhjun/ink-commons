@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -102,7 +104,7 @@ func writeWorkSummary(tx *sql.Tx, work *Work, revision int64) error {
 	return err
 }
 
-func (s *stateStore) initializeWorkSummaries() error {
+func (s *stateStore) initializeWorkSummaries(log *slog.Logger) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -111,30 +113,50 @@ func (s *stateStore) initializeWorkSummaries() error {
 	if _, err := tx.Exec(workSummarySchema); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT w.id FROM work_items w LEFT JOIN work_summaries b ON b.work_id = w.id
+	rows, err := tx.Query(`SELECT w.id, w.repo, w.number FROM work_items w LEFT JOIN work_summaries b ON b.work_id = w.id
 		WHERE b.revision IS NULL OR b.revision <> w.revision`)
 	if err != nil {
 		return err
 	}
-	var missing []string
+	type missingSummary struct {
+		id     string
+		repo   string
+		number int
+	}
+	var missing []missingSummary
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var item missingSummary
+		if err := rows.Scan(&item.id, &item.repo, &item.number); err != nil {
 			rows.Close()
 			return err
 		}
-		missing = append(missing, id)
+		missing = append(missing, item)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	q := statedb.New(tx)
-	for _, id := range missing {
-		row, err := q.LoadWork(context.Background(), id)
-		work, err := decodeWork(row.Revision, row.Payload, err)
+	for _, item := range missing {
+		row, err := q.LoadWork(context.Background(), item.id)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return err
+		}
+		work, err := decodeWork(row.Revision, row.Payload, nil)
+		if err != nil {
+			// Preserve the raw ledger record and isolate malformed payloads to summary
+			// backfill so startup and polling for other PRs are never blocked.
+			if _, delErr := tx.Exec(`DELETE FROM work_summaries WHERE work_id = ?`, item.id); delErr != nil {
+				return delErr
+			}
+			if log != nil {
+				log.Warn("skipped malformed work item during dashboard summary backfill",
+					"operation", "backfill_work_summaries", "repo", item.repo, "pr", item.number)
+			}
+			continue
 		}
 		if err := writeWorkSummary(tx, work, row.Revision); err != nil {
 			return err

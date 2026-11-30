@@ -182,3 +182,104 @@ func TestWorkSummaryBackfillsV7Ledger(t *testing.T) {
 		t.Fatalf("deleted work left a summary: %+v (%v)", got, err)
 	}
 }
+
+func TestWorkSummaryBackfillSkipsMalformedArchivedRecordOnUpgrade(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := InitializeState(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, stateDatabase)
+	repo := Repository{Repo: "acme/project", ReviewerLogin: "reviewer"}
+	cfg := Config{Repositories: []Repository{repo}}
+	s, err := NewService(cfg, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("a", 40)
+	pendingPull := Pull{Number: 12, Title: "Pending closed PR", State: "closed"}
+	pendingPull.Head.SHA = sha
+	pendingWork := &Work{
+		Repo:       repo.Repo,
+		Pull:       pendingPull,
+		Linked:     true,
+		AutoMerges: []AutoMergeRun{{State: "pending", SHA: sha, RequestID: testStackRequestID}},
+	}
+	pendingWork.derive(time.Now())
+	if err := s.store.saveWork(pendingWork); err != nil {
+		t.Fatal(err)
+	}
+	archivedPull := Pull{Number: 99, Title: "Archived PR", State: "closed"}
+	archivedPull.Head.SHA = sha
+	archivedWork := &Work{Repo: repo.Repo, Pull: archivedPull, Linked: true}
+	archivedWork.derive(time.Now())
+	if err := s.store.saveWork(archivedWork); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate upgrading from an older v7 ledger with a corrupted archived row
+	// and no derived work_summaries table yet.
+	if _, err := s.store.db.Exec("UPDATE work_items SET payload = 'broken' WHERE id = 'acme/project#99'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.db.Exec("DROP TABLE work_summaries"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	reopened, err := NewService(cfg, path, nil)
+	if err != nil {
+		t.Fatalf("NewService failed with malformed archived payload: %v", err)
+	}
+	defer reopened.Close()
+
+	var raw string
+	if err := reopened.store.db.QueryRow("SELECT payload FROM work_items WHERE id = 'acme/project#99'").Scan(&raw); err != nil || raw != "broken" {
+		t.Fatalf("raw ledger record was not preserved: payload=%q err=%v", raw, err)
+	}
+	summaries, err := reopened.store.listWorkSummaries(context.Background())
+	if err != nil || len(summaries) != 1 || summaries[0].Number != 12 {
+		t.Fatalf("expected only valid PR #12 in summaries, got %+v (%v)", summaries, err)
+	}
+
+	var readNumbers []int
+	reopened.up.github = "https://stub.invalid"
+	reopened.up.http.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+		out := httptest.NewRecorder()
+		switch {
+		case r.URL.Path == "/repos/acme/project/pulls" && r.URL.Query().Get("state") == "open":
+			reply(out, 200, []Pull{})
+		case r.URL.Path == "/repos/acme/project/pulls/12" && r.Method == http.MethodGet:
+			readNumbers = append(readNumbers, 12)
+			reply(out, 200, pendingPull)
+		default:
+			t.Fatalf("unexpected GitHub request: %s %s", r.Method, r.URL)
+		}
+		return out.Result(), nil
+	})
+	if err := pollRepoForTest(context.Background(), reopened, repo); err != nil {
+		t.Fatalf("polling valid PR failed after upgrade: %v", err)
+	}
+	if !reflect.DeepEqual(readNumbers, []int{12}) {
+		t.Fatalf("unexpected polled PRs: %v", readNumbers)
+	}
+	reconciled, err := reopened.store.loadWork(key(repo.Repo, 12))
+	if err != nil || reconciled == nil || reconciled.AutoMerges[0].State != "failed" {
+		t.Fatalf("pending PR was not reconciled after upgrade: %+v (%v)", reconciled, err)
+	}
+
+	// If an existing summary becomes outdated after a work_items row is corrupted,
+	// reopening removes the stale summary while preserving the raw ledger record.
+	if _, err := reopened.store.db.Exec("UPDATE work_items SET revision = revision + 1, payload = 'broken' WHERE id = 'acme/project#12'"); err != nil {
+		t.Fatal(err)
+	}
+	reopened.Close()
+
+	reopenedAgain, err := NewService(cfg, path, nil)
+	if err != nil {
+		t.Fatalf("reopen after stale summary corruption failed: %v", err)
+	}
+	defer reopenedAgain.Close()
+	summaries, err = reopenedAgain.store.listWorkSummaries(context.Background())
+	if err != nil || len(summaries) != 0 {
+		t.Fatalf("stale summary was not cleared for corrupted row: %+v (%v)", summaries, err)
+	}
+}
