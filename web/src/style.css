@@ -127,22 +127,29 @@ svg { flex: none; width: 1.15rem; height: 1.15rem; }
 .work-tags { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; }
 .badge {
   display: inline-flex; max-width: 100%; padding: .2rem .41rem; border-radius: .35rem; background: var(--tint, #ecf1ed);
-  color: var(--tone-text, #40574e); font-size: .72rem; line-height: 1.15; font-weight: 650; overflow-wrap: anywhere;
+  color: var(--tone-text, #40574e); font-size: .72rem; line-height: 1.15; font-weight: 650; white-space: nowrap;
 }
 
 .notice { margin-bottom: 1rem; padding: .75rem .85rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); font-size: .9rem; }
 .notice.error { background: #fff4ee; border-color: #efd3c0; color: #7d3827; }
 .notice.success { background: #eaf6ed; border-color: #bddcc6; color: #225f42; }
 .view-stack { display: grid; gap: 1.55rem; }
+.view-stack > * { min-width: 0; }
 .context-line { margin-bottom: .7rem; font-size: .84rem; color: var(--muted); }
 .context-line span { padding: 0 .25rem; }
 .table-scroll { overflow: auto; max-width: 100%; border: 1px solid var(--line); border-radius: .6rem; background: var(--surface); }
 table { border-collapse: collapse; width: 100%; font-size: .86rem; text-align: left; }
 th, td { padding: .68rem .8rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { background: #edf2ee; white-space: nowrap; }
-td { overflow-wrap: anywhere; }
+td { overflow-wrap: break-word; }
 tr:last-child td { border-bottom: 0; }
-td pre { white-space: pre-wrap; color: var(--muted); }
+td pre { white-space: pre-wrap; color: var(--muted); min-width: 11rem; }
+.nowrap { white-space: nowrap; }
+.repo-name { white-space: nowrap; }
+.setting-key { display: grid; gap: .22rem; min-width: 13rem; }
+.setting-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .5rem; }
+.setting-name { font-weight: 650; color: #20312d; font-size: .84rem; }
+.setting-desc { font-size: .77rem; line-height: 1.45; color: var(--muted); }
 .route { display: inline-flex; flex-direction: column; gap: .16rem; }
 .route code { color: var(--muted); }
 

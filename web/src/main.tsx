@@ -4,16 +4,16 @@ import { createRoot } from 'react-dom/client'
 import { postSameOrigin, useSnapshot } from './api'
 import { Board, Drawer } from './board'
 import type { Config, Detail, Meta, Overview, Push, Repository, Runtime, Work, Workspaces } from './types'
-import { Badge, QueryContent, datetime } from './ui'
+import { Badge, QueryContent, datetime, label } from './ui'
 import { PushesView, RepositoriesView, RuntimeView, WorkspacesView } from './views'
 import './style.css'
 
 const pages = [
-  {id: 'board', title: 'Pull requests', nav: 'PR board', icon: 'board'},
-  {id: 'repositories', title: 'Repositories & config', nav: 'Repositories', icon: 'repositories'},
-  {id: 'workspaces', title: 'Workspaces', nav: 'Workspaces', icon: 'workspaces'},
-  {id: 'pushes', title: 'Pushes', nav: 'Pushes', icon: 'pushes'},
-  {id: 'runtime', title: 'Runtime & providers', nav: 'Runtime', icon: 'runtime'},
+  {id: 'board', title: 'PR 看板', nav: 'PR 看板', icon: 'board'},
+  {id: 'repositories', title: '仓库与配置', nav: '仓库与配置', icon: 'repositories'},
+  {id: 'workspaces', title: '工作区池', nav: '工作区池', icon: 'workspaces'},
+  {id: 'pushes', title: 'Push 来源记录', nav: 'Push 记录', icon: 'pushes'},
+  {id: 'runtime', title: '运行态与执行端', nav: '运行态', icon: 'runtime'},
 ] as const
 
 type Page = typeof pages[number]['id']
@@ -27,6 +27,12 @@ const icons: Record<string, string> = {
   refresh: 'M20 8a8 8 0 1 0 1 7 M20 3v5h-5',
 }
 
+const sectionNames: Record<string, string> = {
+  health: '健康状态',
+  work: 'PR 工作项',
+  repositories: '仓库列表',
+}
+
 function Icon({name}: {name: string}) {
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
     strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name]} /></svg>
@@ -34,7 +40,7 @@ function Icon({name}: {name: string}) {
 
 function Brand() {
   return <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
-    <strong>Ink Commons</strong></div>
+    <strong>同砚 Ink</strong></div>
 }
 
 function Login({reload}: {reload: () => void}) {
@@ -52,13 +58,13 @@ function Login({reload}: {reload: () => void}) {
       })
       if (!response.ok) {
         const data = await response.json()
-        setError(data.error || 'Sign-in failed.')
+        setError(data.error || '登录失败，请检查访问口令。')
         return
       }
       setToken('')
       reload()
     } catch {
-      setError('Could not reach the dashboard.')
+      setError('无法连接到看板服务。')
     } finally {
       setPending(false)
     }
@@ -66,13 +72,13 @@ function Login({reload}: {reload: () => void}) {
   return <main className="login-layout">
     <section className="login-card">
       <Brand />
-      <h1>Sign in to the dashboard</h1>
+      <h1>登录同砚看板</h1>
       <form onSubmit={event => void submit(event)}>
-        <label htmlFor="token">Access token</label>
+        <label htmlFor="token">访问口令（Access Token）</label>
         <input id="token" type="password" autoComplete="current-password" required
           value={token} onChange={event => setToken(event.currentTarget.value)} />
         {error && <p className="notice error" role="alert">{error}</p>}
-        <button className="button primary" type="submit" disabled={pending}>{pending ? 'Signing in…' : 'Sign in'}</button>
+        <button className="button primary" type="submit" disabled={pending}>{pending ? '登录中…' : '登录'}</button>
       </form>
     </section>
   </main>
@@ -128,17 +134,17 @@ function Dashboard({meta, reload}: {meta: Meta; reload: () => void}) {
         headers: {'X-CSRF-Token': meta.csrf_token || ''},
       })
       if (response.ok || response.status === 401) reload()
-      else setAuthError('Could not sign out.')
+      else setAuthError('退出登录失败。')
     } catch {
-      setAuthError('Could not reach the dashboard.')
+      setAuthError('无法连接到看板服务。')
     }
   }
 
   return <div className="app">
-    <a className="skip" href="#dashboard-content">Skip to content</a>
+    <a className="skip" href="#dashboard-content">跳至正文</a>
     <aside className="sidebar">
       <Brand />
-      <nav aria-label="Dashboard">
+      <nav aria-label="主导航">
         {pages.map(item => <button key={item.id} aria-current={page === item.id ? 'page' : undefined}
           className={page === item.id ? 'nav-link selected' : 'nav-link'}
           onClick={() => { setPage(item.id); setSelected(null) }}>
@@ -146,48 +152,48 @@ function Dashboard({meta, reload}: {meta: Meta; reload: () => void}) {
         </button>)}
       </nav>
       <div className="sidebar-footer">
-        <Badge>Read only</Badge>
+        <Badge>只读模式</Badge>
         <code>{meta.web_version}</code>
-        {meta.auth_required && <button className="button quiet" onClick={() => void logout()}>Sign out</button>}
+        {meta.auth_required && <button className="button quiet" onClick={() => void logout()}>退出</button>}
       </div>
     </aside>
     <main className="main" id="dashboard-content">
       <header className="global-bar">
         <div className="global-health">
           <span className={reachable ? 'health healthy' : 'health unhealthy'} role="status">
-            <span className="dot" aria-hidden="true" />{overview.loading ? 'Connecting…'
-              : reachable && health?.status === 'ok' ? 'Daemon online'
-              : reachable ? 'Daemon reachable' : 'Daemon offline'}
+            <span className="dot" aria-hidden="true" />{overview.loading ? '连接中…'
+              : reachable && health?.status === 'ok' ? '守护进程在线'
+              : reachable ? '守护进程可达' : '守护进程离线'}
           </span>
           {health && <>
-            <span className="health-detail"><span>Gate</span> {health.gate}</span>
-            <span className="health-detail"><span>Last poll</span> {datetime(health.last_poll)}</span>
-            <span className="health-detail"><span>GitHub OK</span> {datetime(health.last_github_ok)}</span>
+            <span className="health-detail"><span>轮询门控</span> {label(health.gate)}</span>
+            <span className="health-detail"><span>最近轮询</span> {datetime(health.last_poll)}</span>
+            <span className="health-detail"><span>GitHub 正常</span> {datetime(health.last_github_ok)}</span>
           </>}
         </div>
         <div className="global-actions">
           <label className="toggle"><input type="checkbox" checked={automatic}
-            onChange={event => setAutomatic(event.currentTarget.checked)} /> Auto-refresh</label>
-          <button className="button" onClick={refreshNow}><Icon name="refresh" />Refresh</button>
+            onChange={event => setAutomatic(event.currentTarget.checked)} /> 自动刷新</label>
+          <button className="button" onClick={refreshNow}><Icon name="refresh" />刷新</button>
         </div>
       </header>
       <div className="content">
         <div className="page-heading">
           <h1>{title}</h1>
           <div className="repository-filter">
-            <label htmlFor="repo-filter">Repository</label>
+            <label htmlFor="repo-filter">仓库</label>
             <select id="repo-filter" value={repo} onChange={event => setRepo(event.currentTarget.value)}>
-              <option value="">All repositories</option>
+              <option value="">全部仓库</option>
               {[...repoOptions].sort().map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </div>
         </div>
         {authError && <p className="notice error" role="alert">{authError}</p>}
         {!reachable && !overview.loading && <p className="notice error" role="status">
-          Ink daemon is offline or unreachable. Dashboard data will return when it reconnects.
+          Ink 守护进程离线或不可达，恢复连接后看板数据将自动重新加载。
         </p>}
         {(overview.data?.unavailable?.length ?? 0) > 0 && <p className="notice error" role="status">
-          Could not load {overview.data?.unavailable?.join(', ')}.
+          以下数据暂不可用：{overview.data?.unavailable?.map(key => sectionNames[key] || key).join('、')}。
         </p>}
         {page === 'board' && (reachable || overview.loading) && <QueryContent query={overview}>{data =>
           !data.unavailable?.includes('work') && <Board work={data.work.filter(item => !repo || item.repo === repo)}
@@ -221,7 +227,7 @@ function App() {
         setMeta(value)
         setError('')
       } catch {
-        if (!controller.signal.aborted) setError('Could not load the dashboard.')
+        if (!controller.signal.aborted) setError('无法加载看板元信息，请确认服务已启动。')
       }
     }
     void load()
@@ -231,8 +237,8 @@ function App() {
   if (error || !meta) return <main className="login-layout">
     <div className="login-card">
       <Brand />
-      <p role="status">{error || 'Connecting…'}</p>
-      {error && <button className="button primary" onClick={reload}>Try again</button>}
+      <p role="status">{error || '连接中…'}</p>
+      {error && <button className="button primary" onClick={reload}>重试</button>}
     </div>
   </main>
   return meta.authenticated ? <Dashboard meta={meta} reload={reload} /> : <Login reload={reload} />

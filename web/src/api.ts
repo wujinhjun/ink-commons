@@ -42,7 +42,7 @@ export function useSnapshot<T>(path: string | null, refresh: number, unauthorize
         }})
       } catch {
         if (!controller.signal.aborted) {
-          setResult({path, query: {error: 'Could not reach the dashboard.', reachable: false, loading: false}})
+          setResult({path, query: {error: '无法连接到看板服务。', reachable: false, loading: false}})
         }
       }
     }
