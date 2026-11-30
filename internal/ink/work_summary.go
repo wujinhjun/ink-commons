@@ -146,9 +146,12 @@ func (s *stateStore) initializeWorkSummaries(log *slog.Logger) error {
 			return err
 		}
 		work, err := decodeWork(row.Revision, row.Payload, nil)
-		if err != nil {
-			// Preserve the raw ledger record and isolate malformed payloads to summary
-			// backfill so startup and polling for other PRs are never blocked.
+		invalidIdentity := err == nil && (work == nil || !ValidRepository(work.Repo) || work.Pull.Number <= 0 ||
+			work.Repo != item.repo || work.Pull.Number != item.number || keyForWork(work) != item.id)
+		if err != nil || invalidIdentity {
+			// Preserve the raw ledger record and isolate malformed payloads (invalid JSON,
+			// JSON null, or missing/mismatched PR identity) to summary backfill so startup
+			// and polling for other PRs are never blocked and summaries never cross-write.
 			if _, delErr := tx.Exec(`DELETE FROM work_summaries WHERE work_id = ?`, item.id); delErr != nil {
 				return delErr
 			}

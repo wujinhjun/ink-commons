@@ -208,17 +208,26 @@ func TestWorkSummaryBackfillSkipsMalformedArchivedRecordOnUpgrade(t *testing.T) 
 	if err := s.store.saveWork(pendingWork); err != nil {
 		t.Fatal(err)
 	}
-	archivedPull := Pull{Number: 99, Title: "Archived PR", State: "closed"}
-	archivedPull.Head.SHA = sha
-	archivedWork := &Work{Repo: repo.Repo, Pull: archivedPull, Linked: true}
-	archivedWork.derive(time.Now())
-	if err := s.store.saveWork(archivedWork); err != nil {
-		t.Fatal(err)
+	for _, number := range []int{97, 98, 99} {
+		archivedPull := Pull{Number: number, Title: "Archived PR", State: "closed"}
+		archivedPull.Head.SHA = sha
+		archivedWork := &Work{Repo: repo.Repo, Pull: archivedPull, Linked: true}
+		archivedWork.derive(time.Now())
+		if err := s.store.saveWork(archivedWork); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Simulate upgrading from an older v7 ledger with a corrupted archived row
+	// Simulate upgrading from an older v7 ledger with malformed archived rows
+	// (invalid JSON, JSON null, and mismatched PR identity pointing at #12)
 	// and no derived work_summaries table yet.
-	if _, err := s.store.db.Exec("UPDATE work_items SET payload = 'broken' WHERE id = 'acme/project#99'"); err != nil {
-		t.Fatal(err)
+	for id, payload := range map[string]string{
+		"acme/project#99": "broken",
+		"acme/project#98": "null",
+		"acme/project#97": `{"repo":"acme/project","pull_request":{"number":12,"title":"Spoofed"}}`,
+	} {
+		if _, err := s.store.db.Exec("UPDATE work_items SET payload = ? WHERE id = ?", payload, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.store.db.Exec("DROP TABLE work_summaries"); err != nil {
 		t.Fatal(err)
@@ -231,13 +240,19 @@ func TestWorkSummaryBackfillSkipsMalformedArchivedRecordOnUpgrade(t *testing.T) 
 	}
 	defer reopened.Close()
 
-	var raw string
-	if err := reopened.store.db.QueryRow("SELECT payload FROM work_items WHERE id = 'acme/project#99'").Scan(&raw); err != nil || raw != "broken" {
-		t.Fatalf("raw ledger record was not preserved: payload=%q err=%v", raw, err)
+	for id, want := range map[string]string{
+		"acme/project#99": "broken",
+		"acme/project#98": "null",
+		"acme/project#97": `{"repo":"acme/project","pull_request":{"number":12,"title":"Spoofed"}}`,
+	} {
+		var raw string
+		if err := reopened.store.db.QueryRow("SELECT payload FROM work_items WHERE id = ?", id).Scan(&raw); err != nil || raw != want {
+			t.Fatalf("raw ledger record %s was not preserved: payload=%q want=%q err=%v", id, raw, want, err)
+		}
 	}
 	summaries, err := reopened.store.listWorkSummaries(context.Background())
-	if err != nil || len(summaries) != 1 || summaries[0].Number != 12 {
-		t.Fatalf("expected only valid PR #12 in summaries, got %+v (%v)", summaries, err)
+	if err != nil || len(summaries) != 1 || summaries[0].Number != 12 || summaries[0].Title != "Pending closed PR" {
+		t.Fatalf("expected only valid PR #12 with original title in summaries, got %+v (%v)", summaries, err)
 	}
 
 	var readNumbers []int
