@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -405,8 +404,10 @@ func (w workInput) summary(activity time.Time) workSummary {
 		Conflict: w.MergeConflict != nil || w.Pull.MergeableState == "dirty" ||
 			(w.Task != nil && w.Task.Conflict != nil),
 	}
+	seen := make(map[string]bool)
 	for _, notice := range w.Alerts {
-		if notice.Active && !slices.Contains(result.AlertCodes, notice.Code) {
+		if notice.Active && !seen[notice.Code] {
+			seen[notice.Code] = true
 			result.AlertCodes = append(result.AlertCodes, notice.Code)
 		}
 	}
@@ -419,33 +420,30 @@ type summaryInput struct {
 	LastActivity time.Time `json:"last_activity_at"`
 }
 
-type overviewWorkItem struct {
-	workSummary
-}
-
-func (item *overviewWorkItem) UnmarshalJSON(data []byte) error {
+func projectWorkSummary(data []byte) (workSummary, error) {
 	var shape struct {
 		PullRequest *struct{} `json:"pull_request"`
 	}
 	if err := json.Unmarshal(data, &shape); err != nil {
-		return err
+		return workSummary{}, err
 	}
 	// Older daemons ignore view=summary and return full Work records.
 	if shape.PullRequest != nil {
 		var legacy workInput
 		if err := json.Unmarshal(data, &legacy); err != nil {
-			return err
+			return workSummary{}, err
 		}
-		_, activity := legacy.events()
-		item.workSummary = legacy.summary(activity)
-		return nil
+		activity := legacy.Pull.UpdatedAt
+		legacy.eachEvent(func(event timelineEvent) {
+			activity = later(activity, event.At)
+		})
+		return legacy.summary(activity), nil
 	}
 	var compact summaryInput
 	if err := json.Unmarshal(data, &compact); err != nil {
-		return err
+		return workSummary{}, err
 	}
-	item.workSummary = compact.summary()
-	return nil
+	return compact.summary(), nil
 }
 
 func (w summaryInput) summary() workSummary {

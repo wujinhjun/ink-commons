@@ -346,6 +346,64 @@ func TestOverviewWithLegacyDaemon(t *testing.T) {
 	}
 }
 
+func TestOverviewWorkResponseLimits(t *testing.T) {
+	t.Run("large legacy list", func(t *testing.T) {
+		const records = 1100
+		// Legacy execution history includes full request payloads.
+		record := strings.Replace(workFixture, `"secret":"PRIVATE_RAW"`,
+			`"feedback":"PRIVATE_RAW`+strings.Repeat("x", 32<<10)+`"`, 1)
+		if len(record)*records <= 32<<20 {
+			t.Fatal("legacy response fixture must exceed 32 MiB")
+		}
+		board := workOverviewFromMock(t, func(w io.Writer) {
+			io.WriteString(w, "[")
+			for i := 0; i < records; i++ {
+				if i != 0 {
+					io.WriteString(w, ",")
+				}
+				item := strings.Replace(record, `"number":42`, fmt.Sprintf(`"number":%d`, i+1), 1)
+				if _, err := io.WriteString(w, item); err != nil {
+					return
+				}
+			}
+			io.WriteString(w, "]")
+		})
+		if len(board.Unavailable) != 0 || len(board.Work) != records || board.Counts["attention"] != records {
+			t.Fatalf("unexpected legacy board: work=%d counts=%v unavailable=%v", len(board.Work), board.Counts, board.Unavailable)
+		}
+	})
+	t.Run("oversized legacy record", func(t *testing.T) {
+		board := workOverviewFromMock(t, func(w io.Writer) {
+			io.WriteString(w, "["+workFixture+",")
+			record := strings.Replace(workFixture, `"secret":"PRIVATE_RAW"`,
+				`"feedback":"`+strings.Repeat("x", 2*maxWorkRecord)+`"`, 1)
+			io.WriteString(w, record)
+			io.WriteString(w, "]")
+		})
+		if !reflect.DeepEqual(board.Unavailable, []string{"work"}) || len(board.Work) != 0 ||
+			board.Counts["attention"] != 0 || board.Runtime == nil || len(board.Repositories) == 0 {
+			t.Fatalf("unexpected board after rejecting oversized work: %+v", board)
+		}
+	})
+}
+
+func workOverviewFromMock(t *testing.T, writeWork func(io.Writer)) overviewView {
+	t.Helper()
+	fixture := fixtureHandler(t, new(atomic.Int32))
+	socket := mockSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/work" {
+			fixture.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.RawQuery != "view=summary" {
+			t.Errorf("unexpected work query %s", r.URL)
+		}
+		writeWork(w)
+	}))
+	s := dashboard(t, Options{Socket: socket})
+	return responseData[overviewView](t, request(t, s, http.MethodGet, "/api/v1/overview", "", http.StatusOK))
+}
+
 func TestDashboardAuth(t *testing.T) {
 	if _, err := New(Options{Listen: "0.0.0.0:8790"}); err == nil {
 		t.Fatal("non-loopback without token accepted")

@@ -9,7 +9,7 @@ bin/ink-web --data /absolute/path/to/ink-commons
 
 Open `http://127.0.0.1:8790`. The data directory follows the CLI precedence: `--data`, `INK_DATA_DIR`, then `${XDG_STATE_HOME:-$HOME/.local/state}/ink-commons`. Run the dashboard as the user that has access to the daemon socket. Core builds and Go tests work without Node.js or the frontend assets.
 
-When upgrading, update the daemon before `ink-web` so the PR board can request compact work summaries. If the dashboard is upgraded first, it can still build the board from the full records returned by an older daemon.
+When upgrading, update the daemon before `ink-web` so the PR board can request compact work summaries. Older daemons return full Work records, including history. The dashboard reads and summarizes them one at a time, so the combined response can exceed 32 MiB. The work list has a ten-second deadline and accepts up to 10,000 records of at most 4 MiB each. If it exceeds a limit, the overview marks it unavailable and still shows the other data it received.
 
 Set `INK_WEB_TOKEN` in the process environment to require a token login. Use `--auth-token-env NAME` to read the token from a different variable. A non-loopback address requires a token plus a PEM certificate and key. The dashboard serves HTTPS directly and marks session cookies Secure.
 

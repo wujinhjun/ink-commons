@@ -20,9 +20,12 @@ import (
 )
 
 const (
-	snapshotTTL = 2500 * time.Millisecond
-	readTimeout = 3 * time.Second
-	maxResponse = 32 << 20
+	snapshotTTL     = 2500 * time.Millisecond
+	readTimeout     = 3 * time.Second
+	workReadTimeout = 10 * time.Second
+	maxResponse     = 32 << 20
+	maxWorkRecord   = 4 << 20
+	maxWorkRecords  = 10_000
 )
 
 type daemonError struct{ status int }
@@ -30,6 +33,19 @@ type daemonError struct{ status int }
 func (e daemonError) Error() string { return http.StatusText(e.status) }
 
 func (s *Server) get(ctx context.Context, path string, dst any) error {
+	return s.readDaemon(ctx, path, func(src io.Reader) error {
+		body, err := io.ReadAll(io.LimitReader(src, maxResponse+1))
+		if err != nil {
+			return daemonError{0}
+		}
+		if len(body) > maxResponse || json.Unmarshal(body, dst) != nil {
+			return daemonError{502}
+		}
+		return nil
+	})
+}
+
+func (s *Server) readDaemon(ctx context.Context, path string, read func(io.Reader) error) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ink"+path, nil)
 	if err != nil {
 		return err
@@ -42,13 +58,52 @@ func (s *Server) get(ctx context.Context, path string, dst any) error {
 	if res.StatusCode != 200 {
 		return daemonError{res.StatusCode}
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
-	if err != nil {
-		return daemonError{0}
+	return read(res.Body)
+}
+
+func decodeWorkOverview(ctx context.Context, src io.Reader, dst *[]workSummary) error {
+	// Bound reads before Decode buffers a value. Refill only the bytes the
+	// decoder consumed so bytes it read ahead still count toward the budget.
+	const framingAllowance = 64 << 10
+	limited := &io.LimitedReader{R: src, N: maxWorkRecord + framingAllowance}
+	decoder := json.NewDecoder(limited)
+	var offset int64
+	refill := func() {
+		next := decoder.InputOffset()
+		limited.N += next - offset
+		offset = next
 	}
-	if len(body) > maxResponse || json.Unmarshal(body, dst) != nil {
+	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
 		return daemonError{502}
 	}
+	refill()
+	var work []workSummary
+	var raw json.RawMessage
+	for decoder.More() {
+		if ctx.Err() != nil {
+			return daemonError{0}
+		}
+		if len(work) == maxWorkRecords || decoder.Decode(&raw) != nil || len(raw) > maxWorkRecord {
+			return daemonError{502}
+		}
+		summary, err := projectWorkSummary(raw)
+		if err != nil {
+			return daemonError{502}
+		}
+		work = append(work, summary)
+		refill()
+	}
+	if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
+		return daemonError{502}
+	}
+	refill()
+	if _, err := decoder.Token(); err != io.EOF || limited.N == 0 {
+		return daemonError{502}
+	}
+	if ctx.Err() != nil {
+		return daemonError{0}
+	}
+	*dst = work
 	return nil
 }
 
@@ -159,27 +214,41 @@ type overviewView struct {
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	s.query(w, r, "/overview", snapshotTTL, readTimeout, func(ctx context.Context) snapshot {
+	s.query(w, r, "/overview", snapshotTTL, workReadTimeout, func(ctx context.Context) snapshot {
 		view := overviewView{Work: []workSummary{}, Repositories: []repository{}, Counts: map[string]int{
 			"attention": 0, "review": 0, "dev": 0, "merge": 0, "inactive": 0,
 		}}
 		var daemon health
-		var work []overviewWorkItem
+		var work []workSummary
 		var runtime runtimeInfo
 		var repos []repository
+		getResource := func(path string, dest any) func() error {
+			return func() error {
+				ctx, cancel := context.WithTimeout(ctx, readTimeout)
+				defer cancel()
+				return s.get(ctx, path, dest)
+			}
+		}
 		requests := []struct {
 			name string
-			path string
-			dest any
-		}{{"health", "/healthz", &daemon}, {"runtime", "/v1/runtime", &runtime},
-			{"work", "/v1/work?view=summary", &work}, {"repositories", "/v1/repositories", &repos}}
+			load func() error
+		}{
+			{"health", getResource("/healthz", &daemon)},
+			{"runtime", getResource("/v1/runtime", &runtime)},
+			{"work", func() error {
+				return s.readDaemon(ctx, "/v1/work?view=summary", func(src io.Reader) error {
+					return decodeWorkOverview(ctx, src, &work)
+				})
+			}},
+			{"repositories", getResource("/v1/repositories", &repos)},
+		}
 		failures := make([]error, len(requests))
 		var group sync.WaitGroup
 		for i, req := range requests {
 			group.Add(1)
 			go func() {
 				defer group.Done()
-				failures[i] = s.get(ctx, req.path, req.dest)
+				failures[i] = req.load()
 			}()
 		}
 		group.Wait()
@@ -196,10 +265,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			view.Runtime = &runtime
 		}
 		if failures[2] == nil {
-			for _, item := range work {
-				summary := item.workSummary
+			for _, summary := range work {
 				view.Counts[summary.Bucket]++
-				view.Work = append(view.Work, summary)
+			}
+			if work != nil {
+				view.Work = work
 			}
 			slices.SortFunc(view.Work, compareSummary)
 		}

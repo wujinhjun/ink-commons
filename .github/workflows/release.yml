@@ -30,8 +30,9 @@ jobs:
         shell: bash
         run: |
           archive="$RUNNER_TEMP/web-dist.tar"
-          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu \
-            -cf "$archive" -C web/dist .
+          (cd web/dist && find . -mindepth 1 -printf '%P\0') | LC_ALL=C sort -z |
+            tar --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu \
+              --mode='a=,a=rX,u+w,a-s,-t' -cf "$archive" -C web/dist --null --no-recursion -T -
           digest=$(sha256sum < "$archive")
           printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -72,8 +73,12 @@ jobs:
             exit 1
           fi
           printf '%s  %s\n' "$WEB_DIST_SHA256" "$archive" | sha256sum --check --strict
-          mkdir -p web/dist
-          tar -xf "$archive" -C web/dist
+          umask 022
+          staging=$(mktemp -d web/.web-dist.XXXXXXXX)
+          trap 'rm -rf -- "$staging"' EXIT
+          mkdir "$staging/dist"
+          go run ./scripts/extract-web-dist.go "$archive" "$staging/dist"
+          mv -T -- "$staging/dist" web/dist
       - name: Publish tagged release
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

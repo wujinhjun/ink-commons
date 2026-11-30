@@ -39,10 +39,14 @@ type timelineRound struct {
 func (w workInput) events() ([]timelineEvent, time.Time) {
 	events := make([]timelineEvent, 0, len(w.History)+len(w.Reviews)+len(w.Alerts))
 	activity := w.Pull.UpdatedAt
-	add := func(event timelineEvent) {
+	w.eachEvent(func(event timelineEvent) {
 		events = append(events, event)
 		activity = later(activity, event.At)
-	}
+	})
+	return events, activity
+}
+
+func (w workInput) eachEvent(add func(timelineEvent)) {
 	for _, task := range w.History {
 		if task != nil {
 			task.events(add)
@@ -72,7 +76,6 @@ func (w workInput) events() ([]timelineEvent, time.Time) {
 	if w.MergeConflict != nil {
 		add(timelineEvent{At: w.MergeConflict.Since, Kind: "conflict", State: "observed", SHA: w.Pull.Head.SHA})
 	}
-	return events, activity
 }
 
 func (t taskInput) events(add func(timelineEvent)) {
