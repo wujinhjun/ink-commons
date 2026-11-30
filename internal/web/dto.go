@@ -187,25 +187,29 @@ type push struct {
 	Provider string    `json:"provider,omitempty"`
 }
 
+type pullInput struct {
+	Number         int       `json:"number"`
+	Title          string    `json:"title"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	MergeableState string    `json:"mergeable_state"`
+	Head           struct {
+		SHA string `json:"sha"`
+		Ref string `json:"ref"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+}
+
+type workflowInput struct {
+	State string `json:"state"`
+}
+
 type workInput struct {
-	Repo string `json:"repo"`
-	Pull struct {
-		Number         int       `json:"number"`
-		Title          string    `json:"title"`
-		UpdatedAt      time.Time `json:"updated_at"`
-		MergeableState string    `json:"mergeable_state"`
-		Head           struct {
-			SHA string `json:"sha"`
-			Ref string `json:"ref"`
-		} `json:"head"`
-		Base struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
-	} `json:"pull_request"`
-	Phase    string `json:"phase"`
-	Workflow struct {
-		State string `json:"state"`
-	} `json:"workflow"`
+	Repo          string        `json:"repo"`
+	Pull          pullInput     `json:"pull_request"`
+	Phase         string        `json:"phase"`
+	Workflow      workflowInput `json:"workflow"`
 	TaskMode      string        `json:"task_mode"`
 	MergeConflict *conflict     `json:"merge_conflict"`
 	Developer     assigneeInput `json:"developer"`
@@ -420,18 +424,44 @@ type summaryInput struct {
 	LastActivity time.Time `json:"last_activity_at"`
 }
 
+type overviewInput struct {
+	Repo          string          `json:"repo"`
+	Pull          *pullInput      `json:"pull_request"`
+	Number        int             `json:"number"`
+	Title         string          `json:"title"`
+	Phase         string          `json:"phase"`
+	Workflow      json.RawMessage `json:"workflow"`
+	AlertCodes    []string        `json:"alert_codes"`
+	Conflict      bool            `json:"conflict"`
+	LastActivity  time.Time       `json:"last_activity_at"`
+	MergeConflict *conflict       `json:"merge_conflict"`
+	Task          *taskInput      `json:"task"`
+	History       []*taskInput    `json:"execution_history"`
+	Reviews       []reviewInput   `json:"reviews"`
+	AutoMerges    []operation     `json:"auto_merges"`
+	Notifications []operation     `json:"notifications"`
+	Approvals     []operation     `json:"post_approval"`
+	Alerts        []alert         `json:"alerts"`
+}
+
 func projectWorkSummary(data []byte) (workSummary, error) {
-	var shape struct {
-		PullRequest *struct{} `json:"pull_request"`
-	}
-	if err := json.Unmarshal(data, &shape); err != nil {
+	var input overviewInput
+	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&input); err != nil {
 		return workSummary{}, err
 	}
 	// Older daemons ignore view=summary and return full Work records.
-	if shape.PullRequest != nil {
-		var legacy workInput
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return workSummary{}, err
+	if input.Pull != nil {
+		var wf workflowInput
+		if len(input.Workflow) > 0 {
+			if err := json.Unmarshal(input.Workflow, &wf); err != nil {
+				return workSummary{}, err
+			}
+		}
+		legacy := workInput{
+			Repo: input.Repo, Pull: *input.Pull, Phase: input.Phase, Workflow: wf,
+			MergeConflict: input.MergeConflict, Task: input.Task, History: input.History,
+			Reviews: input.Reviews, AutoMerges: input.AutoMerges, Notifications: input.Notifications,
+			Approvals: input.Approvals, Alerts: input.Alerts,
 		}
 		activity := legacy.Pull.UpdatedAt
 		legacy.eachEvent(func(event timelineEvent) {
@@ -439,9 +469,18 @@ func projectWorkSummary(data []byte) (workSummary, error) {
 		})
 		return legacy.summary(activity), nil
 	}
-	var compact summaryInput
-	if err := json.Unmarshal(data, &compact); err != nil {
-		return workSummary{}, err
+	var wf string
+	if len(input.Workflow) > 0 {
+		if err := json.Unmarshal(input.Workflow, &wf); err != nil {
+			return workSummary{}, err
+		}
+	}
+	compact := summaryInput{
+		workSummary: workSummary{
+			Repo: input.Repo, Number: input.Number, Title: input.Title, Phase: input.Phase,
+			Workflow: wf, AlertCodes: input.AlertCodes, Conflict: input.Conflict,
+		},
+		LastActivity: input.LastActivity,
 	}
 	return compact.summary(), nil
 }

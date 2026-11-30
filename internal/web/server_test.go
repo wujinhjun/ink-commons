@@ -348,10 +348,15 @@ func TestOverviewWithLegacyDaemon(t *testing.T) {
 
 func TestOverviewWorkResponseLimits(t *testing.T) {
 	t.Run("large legacy list", func(t *testing.T) {
-		const records = 1100
-		// Legacy execution history includes full request payloads.
+		const records = 20
+		// Legacy execution history includes full request payloads. Use ~2 MiB
+		// per record so the total response exceeds 32 MiB while keeping per-item
+		// decode overhead well within the 10s work timeout under -race on CI.
 		record := strings.Replace(workFixture, `"secret":"PRIVATE_RAW"`,
-			`"feedback":"PRIVATE_RAW`+strings.Repeat("x", 32<<10)+`"`, 1)
+			`"feedback":"PRIVATE_RAW`+strings.Repeat("x", 2<<20)+`"`, 1)
+		if len(record) >= maxWorkRecord {
+			t.Fatalf("legacy record fixture %d must stay below %d", len(record), maxWorkRecord)
+		}
 		if len(record)*records <= 32<<20 {
 			t.Fatal("legacy response fixture must exceed 32 MiB")
 		}
