@@ -205,6 +205,11 @@ func (s *Service) removalBlocker(work *Work) string {
 			return "repository has an unresolved notification; acknowledge or settle it before removal"
 		}
 	}
+	for _, run := range work.CloseHooks {
+		if run.State == "pending" {
+			return "repository has a pending post_close hook; settle it before removal"
+		}
+	}
 	for _, approval := range work.Approvals {
 		if approval.State == "pending" {
 			return "repository has a pending post_approval hook; settle it before removal"

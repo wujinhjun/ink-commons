@@ -20,6 +20,7 @@ type Repository struct {
 	TaskBlocked     *TaskBlockedHook `json:"task_blocked,omitempty"`
 	TaskMode        string           `json:"task_mode,omitempty"`
 	Review          *ReviewFeatures  `json:"review,omitempty"`
+	PostClose       *CloseHook       `json:"post_close,omitempty"`
 	PostApproval    *ApprovalHook    `json:"post_approval,omitempty"`
 	ReviewerCommand string           `json:"reviewer_command,omitempty"`
 	Repo            string           `json:"repo"`
@@ -111,6 +112,7 @@ var configFields = func() map[string]configField {
 			return nil
 		}},
 		"reviewer_route": {jsonValue(nil), true, checked[execution.Route]},
+		"post_close":     {jsonValue(nil), true, checked[CloseHook]},
 		"post_approval":  {jsonValue(nil), true, checked[ApprovalHook]},
 		"task_blocked":   {jsonValue(nil), true, checked[TaskBlockedHook]},
 		"review":         {jsonValue(nil), true, checked[ReviewFeatures]},
@@ -191,6 +193,9 @@ func resolveConfig(name string, global GlobalConfig, override RepositoryOverride
 		return effective, err
 	}
 	if err := effective.Repository.TaskBlocked.Validate(); err != nil {
+		return effective, err
+	}
+	if err := effective.Repository.PostClose.Validate(); err != nil {
 		return effective, err
 	}
 	if err := effective.Repository.PostApproval.Validate(); err != nil {
@@ -312,7 +317,7 @@ func repositoryValues(repo Repository) ConfigValues {
 	return ConfigValues{
 		"reviewer_login": jsonValue(repo.ReviewerLogin), "reviewer_command": jsonValue(repo.ReviewerCommand),
 		"human_developer": jsonValue(repo.HumanDeveloper), "reviewer_route": jsonValue(repo.ReviewerRoute),
-		"post_approval": jsonValue(repo.PostApproval), "review": jsonValue(repo.Review), "auto_merge": jsonValue(repo.AutoMerge),
+		"post_close": jsonValue(repo.PostClose), "post_approval": jsonValue(repo.PostApproval), "review": jsonValue(repo.Review), "auto_merge": jsonValue(repo.AutoMerge),
 		"task_mode": jsonValue(normalTaskMode(repo.TaskMode)), "task_blocked": jsonValue(repo.TaskBlocked),
 	}
 }

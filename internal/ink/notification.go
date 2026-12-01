@@ -170,6 +170,14 @@ func (s *Service) notifyEvent(ctx context.Context, repo Repository, number int, 
 	}
 	if err != nil {
 		n.State, n.Error = "unknown", "notification delivery failed; external outcome may be unknown: "+err.Error()
+		if terminalRejection(err) != 0 {
+			n.State, n.Error = "failed", fmt.Sprintf("notification rejected: %v; check the developer destination with ink work assign", err)
+		} else if n.Event == "pr_merged" && !n.RequireACK {
+			n.State = "failed" // Legacy notifications are sent at most once.
+		}
+		if n.State == "failed" {
+			n.FinishedAt, n.RetryAt = s.now(), time.Time{}
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -233,7 +241,7 @@ func (s *Service) reserveMergedNotification(w *Work, repo Repository, run AutoMe
 			break
 		}
 	}
-	if w.Developer.Route == nil {
+	if w.Developer.Route == nil || w.Developer.Route.Session == "" {
 		n.State = "manual"
 		n.FinishedAt = s.now()
 	} else {
@@ -243,4 +251,18 @@ func (s *Service) reserveMergedNotification(w *Work, repo Repository, run AutoMe
 		n.RequireACK = ok && provider.NotificationACKRequired()
 	}
 	w.Notifications = append(w.Notifications, n)
+}
+
+// A legacy send reserved before an interruption cannot be replayed.
+func (w *Work) settleInterruptedMergeNotices(now time.Time) {
+	if !w.Pull.Merged {
+		return
+	}
+	for i := range w.Notifications {
+		n := &w.Notifications[i]
+		if n.Event == "pr_merged" && n.State == "unknown" && !n.RequireACK && n.Attempts > 0 {
+			n.State, n.FinishedAt, n.RetryAt = "failed", now, time.Time{}
+			n.Error = "notification send was interrupted; external outcome may be unknown"
+		}
+	}
 }

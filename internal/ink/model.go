@@ -127,29 +127,31 @@ type Workflow struct {
 	Reason string `json:"reason,omitempty"`
 }
 type Work struct {
-	storedRevision    int64
-	MergeConflict     *MergeConflict      `json:"merge_conflict,omitempty"`
-	ReviewerOverride  *Assignee           `json:"reviewer_override,omitempty"`
-	DeveloperOverride *Assignee           `json:"developer_override,omitempty"`
-	RoundConfig       *TaskConfigSnapshot `json:"round_config,omitempty"`
-	TaskMode          string              `json:"task_mode,omitempty"`
-	Version           uint64              `json:"version,omitempty"`
-	Review            *ReviewFeatures     `json:"review,omitempty"`
-	AutoMerges        []AutoMergeRun      `json:"auto_merges,omitempty"`
-	Notifications     []NotificationRun   `json:"notifications,omitempty"`
-	Approvals         []ApprovalRun       `json:"post_approval,omitempty"`
-	Workflow          Workflow            `json:"workflow"`
-	Alerts            []Alert             `json:"alerts,omitempty"`
-	Repo              string              `json:"repo"`
-	Pull              Pull                `json:"pull_request"`
-	Origin            *execution.Route    `json:"origin,omitempty"`
-	Linked            bool                `json:"linked"`
-	Developer         Assignee            `json:"developer"`
-	Reviewer          Assignee            `json:"reviewer"`
-	Phase             string              `json:"phase"`
-	Task              *Task               `json:"task,omitempty"`
-	History           []*Task             `json:"execution_history,omitempty"`
-	Reviews           []Review            `json:"reviews,omitempty"`
+	storedRevision     int64
+	MergeConflict      *MergeConflict      `json:"merge_conflict,omitempty"`
+	ReviewerOverride   *Assignee           `json:"reviewer_override,omitempty"`
+	DeveloperOverride  *Assignee           `json:"developer_override,omitempty"`
+	RoundConfig        *TaskConfigSnapshot `json:"round_config,omitempty"`
+	TaskMode           string              `json:"task_mode,omitempty"`
+	Version            uint64              `json:"version,omitempty"`
+	Review             *ReviewFeatures     `json:"review,omitempty"`
+	AutoMerges         []AutoMergeRun      `json:"auto_merges,omitempty"`
+	Notifications      []NotificationRun   `json:"notifications,omitempty"`
+	CloseHooks         []CloseHookRun      `json:"post_close,omitempty"`
+	Approvals          []ApprovalRun       `json:"post_approval,omitempty"`
+	Workflow           Workflow            `json:"workflow"`
+	Alerts             []Alert             `json:"alerts,omitempty"`
+	Repo               string              `json:"repo"`
+	Pull               Pull                `json:"pull_request"`
+	UseOriginForReview bool                `json:"use_origin_for_review,omitempty"`
+	Origin             *execution.Route    `json:"origin,omitempty"`
+	Linked             bool                `json:"linked"`
+	Developer          Assignee            `json:"developer"`
+	Reviewer           Assignee            `json:"reviewer"`
+	Phase              string              `json:"phase"`
+	Task               *Task               `json:"task,omitempty"`
+	History            []*Task             `json:"execution_history,omitempty"`
+	Reviews            []Review            `json:"reviews,omitempty"`
 }
 
 func (w *Work) derive(now time.Time) {

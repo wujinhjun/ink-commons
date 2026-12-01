@@ -56,7 +56,7 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 	t := w.Task
 	h := t.Handoff
 	recovering := h.Wake.Preparation == "preparing"
-	if h.State != "pending" || w.executionBlocked() || s.delivering[id] || s.now().Before(h.Wake.RetryAt) ||
+	if h.State != "pending" || h.Wake.Stopped != "" || w.executionBlocked() || s.delivering[id] || s.now().Before(h.Wake.RetryAt) ||
 		(recovering && !h.Wake.canRecover()) {
 		s.mu.Unlock()
 		return true, nil
@@ -66,7 +66,27 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 		s.mu.Unlock()
 		return true, nil
 	}
+	limit := t.reliability(s.config.Reliability).defaults().MaxAttempts
+	if h.Wake.FallbackSource != nil {
+		// Leave room for a first wake in the replacement even if the old
+		// session was rejected on the final configured attempt.
+		limit++
+	}
+	if !recovering && h.Wake.Attempts >= limit {
+		s.stopTaskWake(w, t, "task_wake_exhausted", fmt.Sprintf("task unclaimed after %d wake attempts", h.Wake.Attempts))
+		s.refreshWorkflow(w, s.now())
+		err := s.store.saveWork(w)
+		s.mu.Unlock()
+		return true, err
+	}
 	executor := s.providers[route.Provider]
+	if h.Wake.FallbackSource != nil && route.Session == "" && !supportsWakeReplacement(executor) {
+		s.stopTaskWake(w, t, "task_wake_rejected", "provider does not support replacement conversation placement and preparation")
+		s.refreshWorkflow(w, s.now())
+		err := s.store.saveWork(w)
+		s.mu.Unlock()
+		return true, err
+	}
 	waker, ok := executor.(execution.TaskWaker)
 	if !execution.Supports(executor, "wake", ok) {
 		h.Wake.Error = "provider does not support cooperative task wakes"
@@ -99,6 +119,11 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 				if retryablePlacementRead(err) {
 					h.Wake.PreparationAttempts++
 					h.Wake.RetryAt = s.now().Add(taskWakeRetryDelay(h.Wake.PreparationAttempts))
+					if h.Wake.PreparationAttempts >= limit {
+						s.stopTaskWake(w, t, "task_wake_exhausted", message)
+					}
+				} else if h.Wake.FallbackSource != nil {
+					s.stopTaskWake(w, t, "task_wake_rejected", message)
 				}
 				s.refreshWorkflow(w, s.now())
 				err = s.store.saveWork(w)
@@ -116,6 +141,9 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 	if !recovering {
 		if err := reservePreparation(executor, &wake, &prepared, deliveryFor(w, t, "", 0), channelCheck.placement, s.now()); err != nil {
 			h.Wake.Error = err.Error()
+			if terminalRejection(err) != 0 || h.Wake.FallbackSource != nil {
+				s.stopTaskWake(w, t, "task_wake_rejected", h.Wake.Error)
+			}
 			s.refreshWorkflow(w, s.now())
 			err = s.store.saveWork(w)
 			s.mu.Unlock()
@@ -171,6 +199,12 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 		lh := lt.Handoff
 		if prepareErr != nil {
 			lh.Wake.recordPreparationError(prepareErr, recovering)
+			status := terminalRejection(prepareErr)
+			if lw.Task == lt && lh.State == "pending" && lh.Wake.FallbackSource != nil && (!recovering && status != 0 ||
+				recovering && (status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusGone)) {
+				lh.Wake.RecoveryStopped = true
+				s.stopTaskWake(lw, lt, "task_wake_rejected", lh.Wake.Error)
+			}
 			s.warnError("task wake preparation failed", prepareErr, "repo", lw.Repo, "number", lw.Pull.Number)
 		} else {
 			lh.Wake.Preparation = "prepared"
@@ -181,6 +215,7 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 					lw.Reviewer.Route = &prepared
 				} else {
 					lw.Developer.Route = &prepared
+					lw.DeveloperOverride = cloneAssignee(lw.Developer)
 				}
 			}
 		}
@@ -212,18 +247,44 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 		return true, err
 	}
 	latest = current.findTask(t.ID)
-	if latest != nil && latest.Handoff != nil {
-		latest.Handoff.Wake.Error = ""
-		if sendErr != nil {
-			latest.Handoff.Wake.Error = fmt.Sprintf("wake not confirmed; will retry: %v", sendErr)
-		} else {
-			now := s.now()
-			latest.Handoff.Wake.AcceptedAt = &now
-		}
-		s.refreshWorkflow(current, s.now())
-		return true, s.store.saveWork(current)
+	if latest == nil || latest.Handoff == nil || latest.Handoff.State != "pending" {
+		return true, nil
 	}
-	return true, nil
+	wakeState := &latest.Handoff.Wake
+	wakeState.Error = ""
+	status := terminalRejection(sendErr)
+	switch {
+	case sendErr == nil:
+		now := s.now()
+		wakeState.AcceptedAt = &now
+	case status == 0:
+		wakeState.Error = fmt.Sprintf("wake not confirmed; will retry: %v", sendErr)
+	case !needsPreparation && latest.Role == "developer" && wakeState.FallbackSource == nil &&
+		(status == http.StatusConflict || status == http.StatusGone) && supportsWakeReplacement(executor):
+		oldRoute := prepared
+		prepared.Session = ""
+		latest.Handoff.Assignee.Route = &prepared
+		current.UseOriginForReview = true
+		// The allocation identity is reserved on the next dispatch after
+		// placement resolves the original session's parent.
+		*wakeState = TaskWake{Attempts: wakeState.Attempts, FallbackSource: &oldRoute}
+	default:
+		s.stopTaskWake(current, latest, "task_wake_rejected", fmt.Sprintf("task wake rejected: %v", sendErr))
+	}
+	s.refreshWorkflow(current, s.now())
+	return true, s.store.saveWork(current)
+}
+
+func supportsWakeReplacement(provider execution.Executor) bool {
+	_, resolves := provider.(execution.PlacementResolver)
+	return resolves && supportsAllocation(provider)
+}
+
+func (s *Service) stopTaskWake(w *Work, t *Task, code, message string) {
+	t.Handoff.Wake.Stopped = code
+	t.Handoff.Wake.Error = message + "; use ink work assign to bind a working session"
+	t.Handoff.Wake.RetryAt = time.Time{}
+	s.reserveBlockedNotice(w, t)
 }
 
 func (w *TaskWake) recordPreparationError(err error, recovering bool) {

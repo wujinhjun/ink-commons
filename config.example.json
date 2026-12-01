@@ -24,6 +24,7 @@
   },
   "repository_defaults": {
     "reviewer_login": "reviewer-bot",
+    "post_close": null,
     "task_mode": "cooperative",
     "reviewer_route": {
       "provider": "reviews",
@@ -44,6 +45,10 @@
       },
       "post_approval": {
         "command": ["/usr/local/bin/after-approval", "--notify"],
+        "timeout_seconds": 60
+      },
+      "post_close": {
+        "command": ["/usr/local/bin/after-close", "--release"],
         "timeout_seconds": 60
       },
       "auto_merge": {

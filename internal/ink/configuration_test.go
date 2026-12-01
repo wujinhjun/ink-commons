@@ -175,6 +175,28 @@ func TestCentralConfigUpdatesInheritanceRestartAndSnapshotIsolation(t *testing.T
 	}
 }
 
+func TestPostCloseConfigInheritanceAndValidation(t *testing.T) {
+	s, repo, _, _, _ := notificationFixture(t, &testExecutor{})
+	for _, raw := range []string{
+		`{"command":["relative"]}`, `{"command":[]}`, `{"command":["/bin/true",null]}`,
+		`{"command":["/bin/true"],"timeout_seconds":-1}`, `{"command":["/bin/true"],"timeout_seconds":3601}`,
+	} {
+		configAPI(t, s, "POST", "", "post_close", raw, 400)
+	}
+	configAPI(t, s, "POST", "", "post_close", `{"command":["/bin/true","argument"],"timeout_seconds":0}`, 200)
+	configAPI(t, s, "POST", repo.Repo, "post_close", `null`, 200)
+	effective, err := s.store.effectiveConfig(repo.Repo)
+	if err != nil || effective.Repository.PostClose != nil || effective.Sources["post_close"] != "repository" {
+		t.Fatalf("explicit null did not disable the hook: %+v, %v", effective, err)
+	}
+	configAPI(t, s, "DELETE", repo.Repo, "post_close", "", 200)
+	effective, err = s.store.effectiveConfig(repo.Repo)
+	hook := effective.Repository.PostClose
+	if err != nil || hook == nil || strings.Join(hook.Command, " ") != "/bin/true argument" || effective.Sources["post_close"] != "global" {
+		t.Fatalf("repository did not inherit global close hook: %+v, %v", hook, err)
+	}
+}
+
 func TestTaskConfigFreezesFirstDispatchAndRetryButRefreshesNewSHA(t *testing.T) {
 	executor := &testExecutor{}
 	cfg := Config{RepositoryDefaults: Repository{ReviewerLogin: "first", ReviewerRoute: &execution.Route{Provider: "test", Target: "first"}}}

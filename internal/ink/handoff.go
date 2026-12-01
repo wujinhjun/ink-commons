@@ -37,6 +37,8 @@ type TaskWake struct {
 	Allocation          *execution.ConversationAllocation `json:"allocation,omitempty"`
 	AllocationError     string                            `json:"allocation_error,omitempty"`
 	RecoveryAttempts    int                               `json:"recovery_attempts,omitempty"`
+	FallbackSource      *execution.Route                  `json:"fallback_source,omitempty"`
+	Stopped             string                            `json:"stopped,omitempty"`
 	RecoveryStopped     bool                              `json:"recovery_stopped,omitempty"`
 	Attempts            int                               `json:"attempts"`
 	RetryAt             time.Time                         `json:"retry_at,omitempty"`
@@ -426,7 +428,11 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 					}
 				}
 				if h.Wake.Error != "" {
-					w.raiseAlert("task_wake_unresolved", t.ID, h.Wake.Error, AlertTarget{TaskID: t.ID}, now)
+					code := h.Wake.Stopped
+					if code == "" {
+						code = "task_wake_unresolved"
+					}
+					w.raiseAlert(code, t.ID, h.Wake.Error, AlertTarget{TaskID: t.ID}, now)
 				}
 				if h.Wake.Preparation == "preparing" {
 					message := "Conversation allocation is unresolved. Verify and bind an existing session."

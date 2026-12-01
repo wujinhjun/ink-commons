@@ -14,6 +14,13 @@ object. Ink rejects unknown response fields. An Adapter uses non-2xx for an
 invalid request, unsupported operation or failed operation. Ink reports the
 operation and HTTP status without using the response body as a diagnostic.
 
+The stock cc-connect adapter preserves upstream HTTP 400, 403, 404, 409,
+410 and 429. Ink treats 400, 403, 404, 409 and 410 from `wake` and
+`notify` as terminal refusals. HTTP 429, server errors and transport
+failures can be retried. A developer wake rejected with 409 or 410 may
+allocate one replacement session through `placement` and `prepare`.
+Terminal notifications settle as failed and raise an alert.
+
 ## Request and response fields
 
 Every POST has integer `version: 1`, string `operation`, and a `route` object.

@@ -22,14 +22,18 @@ func (e *Executor) PlanConversation(placement execution.ReviewPlacement, task ex
 }
 
 func threadAllocation(placement execution.ReviewPlacement, task execution.Delivery, suffix string) execution.ConversationAllocation {
-	name := fmt.Sprintf("Review %s #%d", task.Repository, task.Number)
+	role := "Review"
+	if task.Role == "developer" {
+		role = "Dev"
+	}
+	name := fmt.Sprintf("%s %s #%d", role, task.Repository, task.Number)
 	if placement.DevelopmentName != "" {
 		if len([]rune(name))+len([]rune(suffix)) > 87 {
-			name = fmt.Sprintf("Review #%d", task.Number)
+			name = fmt.Sprintf("%s #%d", role, task.Number)
 		}
 		name += " · " + placement.DevelopmentName
 	} else if suffix != "" && len([]rune(name))+len([]rune(suffix)) > 100 {
-		name = fmt.Sprintf("Review #%d", task.Number)
+		name = fmt.Sprintf("%s #%d", role, task.Number)
 	}
 	runes := []rune(name)
 	name = string(runes[:min(len(runes), 100-len([]rune(suffix)))]) + suffix

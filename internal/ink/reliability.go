@@ -88,6 +88,18 @@ func deliveryFor(w *Work, t *Task, attemptID string, number int) execution.Deliv
 			d.Feedback += a.Message + "\n"
 		}
 	}
+	if t.Role == "developer" {
+		route := taskRoute(w, t)
+		if t.Handoff != nil {
+			route = t.Handoff.Assignee.Route
+		}
+		if route != nil && route.Session == "" {
+			d.Source = w.Origin
+			if t.Handoff != nil && t.Handoff.Wake.FallbackSource != nil {
+				d.Source = t.Handoff.Wake.FallbackSource
+			}
+		}
+	}
 	if t.Role == "reviewer" {
 		d.Source = reviewSource(w)
 		features := w.Review
