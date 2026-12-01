@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	repoPollWorkers = 4
-	prPollWorkers   = 8
-	approvalWorkers = 2
+	repoPollWorkers    = 4
+	prPollWorkers      = 8
+	commandHookWorkers = 2
 )
 
 type pullKey struct {
@@ -241,7 +241,9 @@ func (s *Service) pollPull(ctx context.Context, job pollJob) error {
 	}
 	observed, err := s.observePull(ctx, repo, number)
 	if err != nil || observed == nil {
-		return errors.Join(recoveryErr, err)
+		var hookErr error
+		queued, hookErr = s.queuePullHooks(ctx, repo.Repo, number, nil, unlock)
+		return errors.Join(recoveryErr, err, hookErr)
 	}
 	ctx = context.WithValue(ctx, observationKey{}, *observed)
 	// Keep the hook tied to this observed approval. Run it after the merge
@@ -252,10 +254,33 @@ func (s *Service) pollPull(ctx context.Context, job pollJob) error {
 	} {
 		err = errors.Join(err, effect(ctx, repo, number))
 	}
-	if hook != nil && hook.version == observed.version && hook.event.SHA == observed.head {
-		queued = s.queueApproval(ctx, *hook, unlock)
+	if hook != nil && (hook.version != observed.version || hook.event.SHA != observed.head) {
+		hook = nil
 	}
-	return errors.Join(recoveryErr, hookErr, err)
+	var queueErr error
+	queued, queueErr = s.queuePullHooks(ctx, repo.Repo, number, hook, unlock)
+	return errors.Join(recoveryErr, hookErr, err, queueErr)
+}
+
+func (s *Service) queuePullHooks(ctx context.Context, repo string, number int, approval *approvalCandidate, unlock func()) (bool, error) {
+	id := key(repo, number)
+	work, err := s.store.loadWork(id)
+	closeReady := work != nil && work.readyCloseHook() != nil
+	if approval == nil && !closeReady {
+		return false, err
+	}
+	return s.queueCommandHooks(ctx, func(ctx context.Context) {
+		if approval != nil {
+			if err := s.checkAndRunApproval(ctx, *approval); err != nil && ctx.Err() == nil {
+				s.warnError("process approval hook", err, "repo", repo, "number", number)
+			}
+		}
+		if closeReady {
+			if err := s.runCloseHooks(ctx, id); err != nil && ctx.Err() == nil {
+				s.warnError("process post_close hook", err, "repo", repo, "number", number)
+			}
+		}
+	}, unlock), err
 }
 
 // Serialize registration checks with removal. A reservation acquired during

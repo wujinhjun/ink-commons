@@ -150,3 +150,9 @@ ink config set task_blocked null --repo owner/repository
 目标 Provider 需具备 `blocked_notice` 能力。cc-connect Adapter 使用其 Discord Bot 身份在目标会话发消息。消息包含 PR、提交 SHA、任务 ID、阻塞原因和手动重试命令。通知不唤醒 Agent，也不重派任务。
 
 同砚在首次接受 blocked 交接时持久化通知和目标。重复提交不会创建新通知，启用配置也不会回填历史阻塞。投递失败由 daemon 在后续轮询退避重试，任务状态中的 blocked_notice 显示尝试次数、下次重试时间或发送结果。Discord 通过任务级固定 nonce 在其去重窗口内合并请求结果不明时的重复发送。如果响应丢失且重试超出 Discord 的去重窗口，仍可能收到重复消息。
+
+### 唤醒重试与改派
+
+未领取任务的自动唤醒上限取自任务快照的 `execution.max_attempts`（默认 3），重启后沿用计数。最后一次唤醒的领取窗口结束后，仍未领取的任务会产生 `task_wake_exhausted`。上游 HTTP 400、403、404、409、410 会立刻停止继续向当前会话发送。Developer 的现有会话收到 409 或 410 且 Adapter 支持 placement 和 prepare 时，Ink 可在同一父频道分配一次 `Dev <repo> #<number>` 新帖，并预留一次额外唤醒机会。Reviewer 仍可从原始开发会话读取审查上下文。
+
+无法自动恢复的拒绝会产生 `task_wake_rejected`。配置了 `task_blocked` 时，Ink 会发送停止唤醒的告警。可用 `ink work assign --role developer --provider ... --target ... --session ... PR_URL` 绑定可用会话。若要分配新会话，可省略 `--session`，并按需指定 `--parent`。

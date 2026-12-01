@@ -255,3 +255,266 @@ func TestAdapterPreparationErrorsOnlyPermitReadOnlyRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestDeveloperWakeReplacesRejectedSessionThroughAdapter(t *testing.T) {
+	for _, tc := range []struct {
+		old, replacement int
+	}{
+		{http.StatusConflict, http.StatusOK},
+		{http.StatusGone, http.StatusConflict},
+	} {
+		t.Run(fmt.Sprintf("%d then %d", tc.old, tc.replacement), func(t *testing.T) {
+			f := newHandoffFixture(t)
+			var creates int
+			var sessions []string
+			client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+				out := httptest.NewRecorder()
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/v10/channels/456":
+					reply(out, 200, map[string]any{"id": "456", "type": 11, "parent_id": "77", "name": "Previous development thread"})
+				case "GET /api/v10/channels/77":
+					reply(out, 200, map[string]any{"id": "77", "type": 0})
+				case "POST /api/v10/channels/77/threads":
+					creates++
+					var input struct{ Name string }
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						return nil, err
+					}
+					w := f.work(t)
+					wake := w.Task.Handoff.Wake
+					if !strings.HasPrefix(input.Name, "Dev acme/project #42 · ") ||
+						wake.Allocation == nil || wake.Allocation.Parent != "77" || wake.Preparation != "preparing" {
+						t.Errorf("creation lacked a durable Dev reservation: %q %+v", input.Name, wake)
+					}
+					reply(out, 201, map[string]string{"id": "999"})
+				case "POST /hook":
+					var input struct {
+						Session string `json:"session_key"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						return nil, err
+					}
+					sessions = append(sessions, input.Session)
+					if input.Session == "discord:456" {
+						out.WriteHeader(tc.old)
+					} else {
+						w := f.work(t)
+						if w.Developer.Route.Session != input.Session || w.Task.Handoff.Assignee.Route.Session != input.Session {
+							t.Errorf("replacement not saved before wake: %+v", w.Developer)
+						}
+						reply(out, tc.replacement, map[string]string{"status": "accepted"})
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					out.WriteHeader(http.StatusNotFound)
+				}
+				return out.Result(), nil
+			})}
+			executor, err := adaptertest.Discord(t, "chat", client, "http://127.0.0.1:9111/hook", "hook", "discord")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.providers["chat"] = executor
+			origin := execution.Route{Provider: "chat", Target: "developer", Session: "discord:123"}
+			st, err := loadFixture(f.s.store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := st.Work[key(f.repo.Repo, f.pull.Number)]
+			w.Origin = &origin
+			w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "discord:456"}
+			w.DeveloperOverride = cloneAssignee(w.Developer)
+			if err := saveFixture(f.s.store, st); err != nil {
+				t.Fatal(err)
+			}
+			review := Review{ID: 42, SHA: f.pull.Head.SHA, State: "CHANGES_REQUESTED"}
+			review.User.Login = f.repo.ReviewerLogin
+			f.reviews = []Review{review}
+			f.observe(t)
+			dispatch := func() {
+				t.Helper()
+				if err := f.s.dispatch(context.Background(), f.repo, f.pull.Number); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dispatch()
+			w = f.work(t)
+			taskID := w.Task.ID
+			if creates != 0 || w.Task.Role != "developer" || w.Task.Handoff.Assignee.Route.Session != "" ||
+				w.Task.Handoff.Wake.FallbackSource == nil || *w.Origin != origin {
+				t.Fatalf("replacement not staged or origin changed: %+v", w)
+			}
+			f.restart(t)
+			f.s.providers["chat"] = executor
+			dispatch()
+			dispatch()
+			w = f.work(t)
+			if creates != 1 || strings.Join(sessions, ",") != "discord:456,discord:999" || w.Task.ID != taskID ||
+				w.Developer.Route.Session != "discord:999" || w.Developer.Route.Parent != "77" ||
+				*w.Origin != origin || *reviewSource(w) != origin {
+				t.Fatalf("unexpected replacement: creates=%d sessions=%v developer=%+v", creates, sessions, w.Developer)
+			}
+			if tc.replacement == http.StatusConflict {
+				if w.Task.Handoff.Wake.Stopped != "task_wake_rejected" || !strings.Contains(w.Workflow.Reason, "ink work assign") {
+					t.Fatalf("second refusal did not stop wakes: %+v", w.Task.Handoff.Wake)
+				}
+			} else if w.Task.Handoff.Wake.AcceptedAt == nil {
+				t.Fatal("replacement wake was not accepted")
+			}
+			f.pull.Head.SHA = strings.Repeat("b", 40)
+			f.observe(t)
+			w = f.work(t)
+			if w.Developer.Route.Session != "discord:999" || *deliveryFor(w, w.Task, "", 0).Source != origin {
+				t.Fatal("new review lost the replacement route or the original context source")
+			}
+		})
+	}
+}
+
+type rejectingWakeExecutor struct {
+	wakeExecutor
+	err error
+}
+
+func (e *rejectingWakeExecutor) WakeTask(ctx context.Context, r execution.Route, d execution.Delivery) error {
+	_ = e.wakeExecutor.WakeTask(ctx, r, d)
+	return e.err
+}
+
+func TestWakeTerminalRejectionStopsAndNotifies(t *testing.T) {
+	for _, status := range []execution.HTTPStatusError{400, 403, 404, 409, 410} {
+		t.Run(status.Error(), func(t *testing.T) {
+			f := newHandoffFixture(t)
+			waker := &rejectingWakeExecutor{err: status}
+			notifier := &blockedNoticeExecutor{}
+			f.s.providers["test"], f.s.providers["chat"] = waker, notifier
+			if _, err := f.s.changeConfig(f.repo.Repo, "task_blocked", jsonValue(TaskBlockedHook{
+				Route: &execution.Route{Provider: "chat", Target: "alerts", Session: "discord:123"},
+			}), false); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := f.s.dispatch(context.Background(), f.repo, f.pull.Number); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.s.reconcileBlockedNotices(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := f.work(t)
+			if len(waker.wakes) != 1 || w.Task.Handoff.Wake.Stopped != "task_wake_rejected" ||
+				w.Task.Handoff.Wake.FallbackSource != nil || len(w.Alerts) != 1 || w.Alerts[0].Code != "task_wake_rejected" ||
+				notifier.calls != 1 || !strings.Contains(notifier.reason, "ink work assign") {
+				t.Fatalf("expected one rejected wake and one alert notification: %+v %+v", w.Task.Handoff, notifier)
+			}
+		})
+	}
+}
+
+func TestWakeUnclaimedRetryLimitSurvivesRestart(t *testing.T) {
+	for _, sendErr := range []error{nil, execution.HTTPStatusError(http.StatusTooManyRequests), context.DeadlineExceeded} {
+		t.Run(fmt.Sprint(sendErr), func(t *testing.T) {
+			f := newHandoffFixture(t)
+			waker := &rejectingWakeExecutor{err: sendErr}
+			f.s.providers["test"] = waker
+			if _, err := f.s.changeConfig(f.repo.Repo, "execution.max_attempts", jsonValue(2), false); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			f.s.now = func() time.Time { return now }
+			dispatch := func() {
+				t.Helper()
+				if err := f.s.dispatch(context.Background(), f.repo, f.pull.Number); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dispatch()
+			f.restart(t)
+			f.s.providers["test"] = waker
+			f.s.now = func() time.Time { return now }
+			dispatch()
+			if len(waker.wakes) != 1 {
+				t.Fatal("restart bypassed persisted wake retry delay")
+			}
+			now = now.Add(time.Minute)
+			dispatch()
+			if f.work(t).Task.Handoff.Wake.Stopped != "" {
+				t.Fatal("final wake should allow a claim window")
+			}
+			now = now.Add(time.Minute)
+			dispatch()
+			dispatch()
+			w := f.work(t)
+			if len(waker.wakes) != 2 || w.Task.Handoff.Wake.Attempts != 2 ||
+				w.Task.Handoff.Wake.Stopped != "task_wake_exhausted" || len(w.Alerts) == 0 ||
+				w.Alerts[len(w.Alerts)-1].Code != "task_wake_exhausted" || w.Workflow.State != "needs_attention" {
+				t.Fatalf("expected exhausted unclaimed wakes: %+v %+v", w.Task.Handoff, w.Alerts)
+			}
+			f.claim(t, w.Task, claimA, 200)
+		})
+	}
+}
+
+func TestAssignDeveloperWithoutSession(t *testing.T) {
+	f := newHandoffFixture(t)
+	for _, parent := range []string{"", "77"} {
+		route := &execution.Route{Provider: "test", Target: "developer", Parent: parent}
+		out := httptest.NewRecorder()
+		f.s.Handler().ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/v1/work/acme/project/42/assign",
+			strings.NewReader(string(jsonValue(workChange{Role: "developer", Route: route})))))
+		if out.Code != http.StatusOK || *f.work(t).Developer.Route != *route {
+			t.Fatalf("assign unresolved developer got %d: %s", out.Code, out.Body)
+		}
+	}
+}
+
+func TestWakeBudgetStartsAfterPreparedHeadRecheck(t *testing.T) {
+	f := newHandoffFixture(t)
+	if _, err := f.s.changeConfig(f.repo.Repo, "execution.max_attempts", jsonValue(1), false); err != nil {
+		t.Fatal(err)
+	}
+	body := jsonValue(workChange{
+		Role: "reviewer", GitHubLogin: f.repo.ReviewerLogin,
+		Route: &execution.Route{Provider: "test", Target: "new-reviewer"},
+	})
+	out := httptest.NewRecorder()
+	f.s.Handler().ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/v1/work/acme/project/42/assign", strings.NewReader(string(body))))
+	if out.Code != http.StatusOK {
+		t.Fatalf("assign without session got %d: %s", out.Code, out.Body)
+	}
+
+	w := f.work(t)
+	ctx := context.WithValue(context.Background(), observationKey{}, prObservation{
+		repo: f.repo.Repo, number: f.pull.Number, head: f.pull.Head.SHA, version: w.Version,
+	})
+	upstream := f.s.up.http.Transport
+	reads := 0
+	f.s.up.http.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+		reads++
+		if reads == 2 {
+			out := httptest.NewRecorder()
+			out.WriteHeader(http.StatusServiceUnavailable)
+			return out.Result(), nil
+		}
+		return upstream.RoundTrip(r)
+	})
+	if err := f.s.dispatch(ctx, f.repo, f.pull.Number); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected transient head recheck error after preparation, got %v (reads=%d, prepares=%d, wakes=%d)", err, reads, f.executor.prepared, len(f.executor.wakes))
+	}
+	w = f.work(t)
+	wake := w.Task.Handoff.Wake
+	if f.executor.prepared != 1 || len(f.executor.wakes) != 0 || wake.Attempts != 0 ||
+		wake.Preparation != "prepared" || !wake.RetryAt.IsZero() || w.Task.Handoff.Assignee.Route.Session == "" {
+		t.Fatalf("preparation did not persist independently of the wake budget: %+v", wake)
+	}
+
+	f.restart(t)
+	if err := f.s.dispatch(ctx, f.repo, f.pull.Number); err != nil {
+		t.Fatal(err)
+	}
+	wake = f.work(t).Task.Handoff.Wake
+	if f.executor.prepared != 1 || len(f.executor.wakes) != 1 || wake.Attempts != 1 ||
+		wake.AcceptedAt == nil || wake.RetryAt.IsZero() || wake.Stopped != "" {
+		t.Fatalf("expected the first wake to use the saved session and one attempt: %+v", wake)
+	}
+}

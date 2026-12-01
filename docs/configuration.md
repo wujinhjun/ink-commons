@@ -24,6 +24,7 @@ daemon 静态配置中的 `log_level` 设置最低日志级别，默认 `info`�
 | `review` | ReviewFeatures / null | 全局、仓库；整体替换；null 关闭 |
 | `auto_merge` | AutoMergeConfig / null | 全局、仓库；整体替换；null 关闭 |
 | `post_approval` | ApprovalHook / null | 全局、仓库；整体替换；null 禁用 |
+| `post_close` | CloseHook / null | 全局、仓库；整体替换；null 禁用 |
 | `task_blocked` | TaskBlockedHook / null | 全局、仓库；整体替换；默认关闭 |
 | `execution.ack_seconds` | int / 120 | 全局、仓库，按字段覆盖 |
 | `execution.heartbeat_seconds` | int / 180 | 同上 |
@@ -69,6 +70,10 @@ ink config get reviewer_login --repo owner/repository --pr 42 --effective
 ink config set execution.max_attempts 5 --repo owner/repository
 ink config set post_approval null --repo owner/repository
 ink config unset post_approval --repo owner/repository
+ink config set post_close '{"command":["/usr/local/bin/after-close","--release"],"timeout_seconds":60}' --global
+ink config get post_close --repo owner/repository --effective
+ink config set post_close null --repo owner/repository
+ink config unset post_close --repo owner/repository
 ```
 
 所有操作必须显式选择 `--global` 或 `--repo`。`set` 值支持 JSON，也接受未加 JSON 双引号的普通字符串；字符串 `null`、`false` 或数字如需作为字符串，必须额外使用 JSON 双引号。`--effective` 仅用于 get/list，输出最终值和 `builtin`、`global`、`repository`、`pr` 来源。`--json` 输出含 revision 的 API JSON，便于脚本处理。
@@ -98,7 +103,7 @@ CLI 经仅本地 daemon 用户可访问的 Unix socket 调用：
 
 `ink repo remove owner/repo` 停止该仓库的 GitHub 观察、新任务派发和 push 来源登记。注销同一事务中清理已排队的 push 来源、撤销尚未执行的任务并递增配置 generation。历史工作项、审批收据和通知仍可查询。显式重新注册后，从下一轮开始按当前 GitHub 状态继续观察。
 
-仓库存在未结清的执行或 handoff、待确认的通知、待运行的 `post_approval`、在途或结果待确认的合入、准备中或 active 的工作区时，接口返回 HTTP 409，并保留原配置和全部状态。已经进入结果未知且按规则停止自动重放的 hook 作为历史收据保留。正在发现 PR、处理工作项或执行 hook 时，等待该仓库后台操作完成后重试。独立工作区若没有记录所属仓库，先安全释放该分配。注销只读取工作区状态，释放操作仍通过 `ink workspace release` 执行，保留其现有的 dirty 和已发布检查。
+仓库存在未结清的执行或 handoff、待确认的通知、待运行的 `post_approval` 或 `post_close`、在途或结果待确认的合入、准备中或 active 的工作区时，接口返回 HTTP 409，并保留原配置和全部状态。已经进入结果未知且按规则停止自动重放的 hook 作为历史收据保留。正在发现 PR、处理工作项或执行 hook 时，等待该仓库后台操作完成后重试。独立工作区若没有记录所属仓库，先安全释放该分配。注销只读取工作区状态，释放操作仍通过 `ink workspace release` 执行，保留其现有的 dirty 和已发布检查。
 
 ## 任务生效边界
 
@@ -115,6 +120,14 @@ CLI 经仅本地 daemon 用户可访问的 Unix socket 调用：
 历史读取在发起请求和返回结果前均核对当前任务的快照权限、来源及读取边界。当前仓库关闭历史开关可撤销访问；之后重新开启不能扩大已派发任务的快照权限，改派开发者也不会切换该 reviewer 任务的来源 thread。
 
 轮询最多同时发现 4 个仓库、处理 8 个 PR。同一 PR 的后台工作串行执行。批准后先持久化待执行事件，合入判断完成后由独立的 2 个 worker 执行 post_approval。执行前重验 PR head、批准和配置。hook 默认超时 60 秒，可通过 `timeout_seconds` 覆盖。按仓库、PR、SHA 去重，失败或结果不明的事件不会自动重放。
+
+### 终态命令
+
+`post_close` 与 `post_approval` 使用相同的命令格式。数组首项是可执行文件的绝对路径，后续各项是独立参数。Ink 直接执行命令。超时范围为 0–3600 秒，0 或省略时使用 60 秒。终态观测时持久化命令、配置 revision 和事件载荷。
+
+观察到未合并关闭时立即排队。合并后，启用了 `post_close` 的已关联 PR 会向已解析的开发会话登记 `pr_merged` 通知，即使由人工合并。Hook 等待同一 head SHA 的通知结算（已确认、无需 ACK 且已发送、失败、不支持、已失效，或没有通知目标）。对需要 ACK 的接收端，HTTP 接受后仍等待 Agent 确认。两个命令 Hook 共用一组后台 worker。
+
+stdin 接收一行 JSON，字段为 `event_id`、`event`（`pr_closed`）、`state`（`merged` 或 `closed`）、`repository`、`pull_number`、`pull_url` 和 `sha`（PR head）。已知时附带 `merge_sha`、`origin`（路由）和 `developer`（负责人）。同一次终态观测使用持久化的事件 ID。PR 重新打开后再次进入终态会生成新 ID。重启后恢复尚未开始的事件，失败或结果未知的命令不会自动重放。
 
 ## 初始化与备份
 

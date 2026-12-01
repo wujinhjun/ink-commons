@@ -128,6 +128,9 @@ func (s *Service) prepareDirect(ctx context.Context, id string, check reviewChan
 		latest.Preparation.Route = &prepared
 		if latest == live.Task {
 			*taskRoute(live, latest) = prepared
+			if latest.Role == "developer" {
+				live.DeveloperOverride = cloneAssignee(live.Developer)
+			}
 		}
 	}
 	s.refreshWorkflow(live, s.now())

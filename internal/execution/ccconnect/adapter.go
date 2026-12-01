@@ -34,7 +34,8 @@ func (e *Executor) Handler(provider, token string) http.Handler {
 			var status execution.HTTPStatusError
 			if errors.As(err, &status) {
 				switch int(status) {
-				case http.StatusForbidden, http.StatusTooManyRequests, http.StatusNotFound:
+				case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound,
+					http.StatusConflict, http.StatusGone, http.StatusTooManyRequests:
 					return res, httpagent.Problem(status)
 				}
 			}

@@ -27,6 +27,7 @@ type BlockedNotice struct {
 	Session  string           `json:"session,omitempty"`
 	Attempts int              `json:"attempts"`
 	RetryAt  time.Time        `json:"retry_at,omitempty"`
+	Failed   bool             `json:"failed,omitempty"`
 	SentAt   time.Time        `json:"sent_at,omitempty"`
 	Error    string           `json:"error,omitempty"`
 }
@@ -80,11 +81,14 @@ func blockedNoticeDue(t *Task, now time.Time) bool {
 }
 
 func hasBlockedNotice(t *Task) bool {
-	if t == nil || t.Handoff == nil || t.Handoff.State != "blocked" || t.Handoff.Submission == nil {
+	if t == nil || t.Handoff == nil {
 		return false
 	}
-	n := t.Handoff.BlockedNotice
-	return n != nil && (n.Route != nil || n.Session != "") && n.SentAt.IsZero()
+	h := t.Handoff
+	blocked := h.State == "blocked" && h.Submission != nil
+	wakeStopped := h.Wake.Stopped != "" && (h.State == "pending" || h.State == "superseded")
+	n := h.BlockedNotice
+	return (blocked || wakeStopped) && n != nil && !n.Failed && (n.Route != nil || n.Session != "") && n.SentAt.IsZero()
 }
 
 func (s *Service) deliverBlockedNotice(ctx context.Context, taskID string) error {
@@ -118,7 +122,10 @@ func (s *Service) deliverBlockedNotice(ctx context.Context, taskID string) error
 	}
 	attempt, route := n.Attempts, *n.Route
 	delivery := deliveryFor(w, t, "", 0)
-	reason := t.Handoff.Submission.Reason
+	reason := t.Handoff.Wake.Error
+	if t.Handoff.Submission != nil {
+		reason = t.Handoff.Submission.Reason
+	}
 	err = s.store.saveWork(w)
 	s.mu.Unlock()
 	if err != nil {
@@ -145,6 +152,9 @@ func (s *Service) deliverBlockedNotice(ctx context.Context, taskID string) error
 	n.Error = ""
 	if sendErr != nil {
 		n.Error = sendErr.Error()
+		if terminalRejection(sendErr) != 0 {
+			n.Failed, n.RetryAt = true, time.Time{}
+		}
 	} else {
 		n.SentAt, n.RetryAt = s.now(), time.Time{}
 	}

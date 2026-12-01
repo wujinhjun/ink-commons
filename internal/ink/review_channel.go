@@ -65,7 +65,7 @@ func (s *Service) checkReviewChannel(ctx context.Context, id string) (reviewChan
 		if t := w.Task; err == nil && t != nil && t.Delivery == "pending" && !w.executionBlocked() {
 			now := s.now()
 			if h := t.Handoff; (h == nil && !now.Before(t.RetryAt)) ||
-				(h != nil && h.State == "pending" && h.Wake.Preparation != "preparing" && !now.Before(h.Wake.RetryAt)) {
+				(h != nil && h.State == "pending" && h.Wake.Stopped == "" && h.Wake.Preparation != "preparing" && !now.Before(h.Wake.RetryAt)) {
 				binding = s.reviewChannelDestination(w)
 				delivery = deliveryFor(w, t, "", 0)
 			}

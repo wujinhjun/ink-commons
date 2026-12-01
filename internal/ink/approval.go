@@ -23,14 +23,18 @@ type ApprovalHook struct {
 }
 
 func (h *ApprovalHook) Validate() error {
+	return validateCommandHook("post_approval", h)
+}
+
+func validateCommandHook(name string, h *ApprovalHook) error {
 	if h == nil {
 		return nil
 	}
 	if len(h.Command) == 0 || !filepath.IsAbs(h.Command[0]) {
-		return fmt.Errorf("post_approval.command requires an absolute executable path")
+		return fmt.Errorf("%s.command requires an absolute executable path", name)
 	}
 	if h.TimeoutSeconds < 0 || h.TimeoutSeconds > 3600 {
-		return fmt.Errorf("post_approval.timeout_seconds must be between 0 and 3600")
+		return fmt.Errorf("%s.timeout_seconds must be between 0 and 3600", name)
 	}
 	return nil
 }
@@ -186,29 +190,9 @@ func (s *Service) runApproval(ctx context.Context, candidate approvalCandidate) 
 		return err
 	}
 	event := candidate.event
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return err
-	}
-	timeout := candidate.hook.TimeoutSeconds
-	if timeout == 0 {
-		timeout = 60
-	}
-	hookCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
-	command := candidate.hook.Command
-	cmd := exec.CommandContext(hookCtx, command[0], command[1:]...)
-	cmd.Stdin = bytes.NewReader(append(payload, '\n'))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	runErr := cmd.Run()
+	runErr, diagnostic := executeCommandHook(ctx, candidate.hook, event)
 	if runErr != nil {
-		cause := runErr
-		if hookCtx.Err() != nil {
-			cause = hookCtx.Err()
-		}
-		s.warnError("execute approval hook", cause, "repo", event.Repository, "number", event.PullNumber)
+		s.warnError("execute approval hook", runErr, "repo", event.Repository, "number", event.PullNumber)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -228,32 +212,55 @@ func (s *Service) runApproval(ctx context.Context, candidate approvalCandidate) 
 		run.State = "succeeded"
 		if runErr != nil {
 			run.State = "failed"
-			run.Error = "hook exited unsuccessfully or could not start"
-			if hookCtx.Err() != nil {
-				run.Error = "hook timed out or was cancelled; external outcome may be unknown"
-			}
+			run.Error = diagnostic
 		}
 	}
 	return s.store.saveWork(work)
 }
 
-type approvalJob struct {
-	ctx       context.Context
-	candidate approvalCandidate
-	unlock    func()
+func executeCommandHook(ctx context.Context, hook *ApprovalHook, event any) (error, string) {
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err, "hook payload could not be encoded"
+	}
+	timeout := hook.TimeoutSeconds
+	if timeout == 0 {
+		timeout = 60
+	}
+	hookCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	command := hook.Command
+	cmd := exec.CommandContext(hookCtx, command[0], command[1:]...)
+	cmd.Stdin = bytes.NewReader(append(payload, '\n'))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		if cause := hookCtx.Err(); cause != nil {
+			return cause, "hook timed out or was cancelled; external outcome may be unknown"
+		}
+		return err, "hook exited unsuccessfully or could not start"
+	}
+	return nil, ""
 }
 
-type approvalQueue struct {
+type commandHookJob struct {
+	ctx    context.Context
+	run    func(context.Context)
+	unlock func()
+}
+
+type commandHookQueue struct {
 	mu     sync.Mutex
 	wg     sync.WaitGroup
 	ctx    context.Context
 	cancel context.CancelFunc
-	jobs   []approvalJob
+	jobs   []commandHookJob
 	active int
 	closed bool
 }
 
-func (s *Service) queueApproval(ctx context.Context, candidate approvalCandidate, unlock func()) bool {
+func (s *Service) queueCommandHooks(ctx context.Context, run func(context.Context), unlock func()) bool {
 	q := &s.hooks
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -263,16 +270,16 @@ func (s *Service) queueApproval(ctx context.Context, candidate approvalCandidate
 	if q.ctx == nil {
 		q.ctx, q.cancel = context.WithCancel(context.Background())
 	}
-	q.jobs = append(q.jobs, approvalJob{ctx: ctx, candidate: candidate, unlock: unlock})
-	if q.active < approvalWorkers {
+	q.jobs = append(q.jobs, commandHookJob{ctx: ctx, run: run, unlock: unlock})
+	if q.active < commandHookWorkers {
 		q.active++
 		q.wg.Add(1)
-		go s.approvalWorker()
+		go s.commandHookWorker()
 	}
 	return true
 }
 
-func (s *Service) stopApprovals() {
+func (s *Service) stopCommandHooks() {
 	q := &s.hooks
 	q.mu.Lock()
 	q.closed = true
@@ -287,7 +294,7 @@ func (s *Service) stopApprovals() {
 	q.wg.Wait()
 }
 
-func (s *Service) approvalWorker() {
+func (s *Service) commandHookWorker() {
 	q := &s.hooks
 	defer q.wg.Done()
 	for {
@@ -298,7 +305,7 @@ func (s *Service) approvalWorker() {
 			return
 		}
 		job := q.jobs[0]
-		q.jobs[0] = approvalJob{}
+		q.jobs[0] = commandHookJob{}
 		q.jobs = q.jobs[1:]
 		q.mu.Unlock()
 
@@ -308,9 +315,7 @@ func (s *Service) approvalWorker() {
 			defer cancel()
 			stop := context.AfterFunc(q.ctx, cancel)
 			defer stop()
-			if err := s.checkAndRunApproval(ctx, job.candidate); err != nil && ctx.Err() == nil {
-				s.warnError("process approval hook", err, "repo", job.candidate.event.Repository, "number", job.candidate.event.PullNumber)
-			}
+			job.run(ctx)
 		}()
 	}
 }

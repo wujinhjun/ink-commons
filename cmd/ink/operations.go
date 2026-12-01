@@ -45,7 +45,7 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 		flags.StringVar(&input.GitHubCommand, "github-command", "", "assignee GitHub CLI or App command")
 		flags.StringVar(&route.Provider, "provider", "", "execution provider")
 		flags.StringVar(&route.Target, "target", "", "execution target")
-		flags.StringVar(&route.Parent, "parent", "", "parent for new reviewer sessions")
+		flags.StringVar(&route.Parent, "parent", "", "parent for new execution sessions")
 		flags.StringVar(&route.Session, "session", "", "existing execution session")
 		if action == "assign" {
 			flags.StringVar(&input.Role, "role", "", "reviewer or developer")

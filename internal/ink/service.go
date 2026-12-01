@@ -22,7 +22,7 @@ type Service struct {
 	log                *slog.Logger
 	pollMu             sync.Mutex
 	pullLocks          pullLocks
-	hooks              approvalQueue
+	hooks              commandHookQueue
 	store              *stateStore
 	workspaceMu        sync.Mutex
 	workspaceRoot      string
@@ -90,7 +90,7 @@ func NewService(config Config, path string, providers map[string]execution.Execu
 }
 
 func (s *Service) Close() error {
-	s.stopApprovals()
+	s.stopCommandHooks()
 	s.pollMu.Lock()
 	defer s.pollMu.Unlock()
 	return s.store.db.Close()
@@ -145,6 +145,7 @@ func (s *Service) saveObservation(repo Repository, pull Pull, reviews []Review, 
 	if work == nil {
 		work = &Work{Repo: repo.Repo}
 	}
+	previous := work.Pull
 	work.Version++
 	work.Pull = pull
 	// Re-read under the state lock; the poll list may predate a config update.
@@ -167,6 +168,7 @@ func (s *Service) saveObservation(repo Repository, pull Pull, reviews []Review, 
 		work.Reviews = mergeReviews(work.Reviews, reviews)
 	}
 	work.derive(s.now())
+	s.recordObservedClose(work, previous, latest)
 	if work.Task != nil && work.Task.Delivery == "manual" && !taskStarted(work.Task) {
 		if err := s.freezeTaskConfig(work); err != nil {
 			return err
@@ -359,7 +361,10 @@ func (s *Service) dispatch(ctx context.Context, repo Repository, number int) err
 }
 
 func reviewSource(work *Work) *execution.Route {
-	if work.Developer.Route != nil {
+	if work.Origin != nil && work.UseOriginForReview {
+		return work.Origin
+	}
+	if work.Developer.Route != nil && work.Developer.Route.Session != "" {
 		return work.Developer.Route
 	}
 	return work.Origin

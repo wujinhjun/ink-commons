@@ -139,6 +139,9 @@ func workIndex(w *Work) statedb.SaveWorkParams {
 	for _, run := range w.Approvals {
 		row.PollPending = row.PollPending || run.State == "pending"
 	}
+	for _, run := range w.CloseHooks {
+		row.PollPending = row.PollPending || run.State == "pending"
+	}
 	// Approval receipts for an unmerged closed PR resume on reopen, which
 	// GitHub's open listing will discover even without a local poll entry.
 	if w.Pull.Merged && !row.PollPending {

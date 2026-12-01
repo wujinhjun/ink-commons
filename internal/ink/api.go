@@ -228,7 +228,7 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if change.Route != nil {
-			allocate := action == "assign" && change.Role == "reviewer"
+			allocate := action == "assign" && (change.Role == "reviewer" || change.Role == "developer")
 			if err := execution.ValidateDestination(s.providers, *change.Route, allocate); err != nil {
 				fail(w, apiError{400, "invalid execution destination: " + err.Error()})
 				return
@@ -289,9 +289,8 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 		fail(w, apiError{409, "link the PR first"})
 		return
 	}
-	if action == "assign" && change.Role == "reviewer" && change.Route != nil {
-		route := *change.Route
-		if t := work.Task; t != nil && t.Role == "reviewer" && route.Session == "" {
+	if action == "assign" && change.Route != nil && change.Route.Session == "" {
+		if t := work.Task; t != nil && t.Role == change.Role {
 			state := t.Preparation
 			if t.Handoff != nil {
 				state = &t.Handoff.Wake
@@ -301,6 +300,16 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if change.Role == "developer" {
+			preparation := execution.Delivery{Role: "developer", Source: work.Origin}
+			if err := execution.ValidatePreparation(s.providers, *change.Route, preparation); err != nil {
+				fail(w, apiError{400, err.Error()})
+				return
+			}
+		}
+	}
+	if action == "assign" && change.Role == "reviewer" && change.Route != nil {
+		route := *change.Route
 		preparation := execution.Delivery{Role: "reviewer", Source: reviewSource(work)}
 		if repository, ok := s.repo(repo); ok {
 			repository.ReviewerRoute = change.Route
@@ -371,6 +380,7 @@ func applyChange(work *Work, action string, change workChange, now time.Time) er
 		}
 		if change.Role == "developer" {
 			work.Developer = assignee
+			work.UseOriginForReview = false
 			work.DeveloperOverride = cloneAssignee(assignee)
 		} else if change.Role == "reviewer" {
 			work.Reviewer = assignee

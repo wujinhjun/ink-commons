@@ -36,6 +36,7 @@ func register(options *cliOptions) *cobra.Command {
 	mergeMethod := flags.String("merge-method", "merge", "merge, squash or rebase (for automatic merge)")
 	reuseReader := flags.Bool("reuse-reader-identity", false, "use the configured reader App for automatic merge")
 	hook := flags.String("post-approval", "", "absolute path of post_approval executable; receives event JSON on stdin")
+	closeHook := flags.String("post-close", "", "absolute path of post_close executable; receives event JSON on stdin")
 	reuseThread := flags.Bool("reuse-development-thread", false, "reuse the development thread with an independent reviewer project")
 	sameChannel := flags.Bool("require-same-channel", false, "require reviews to stay in the development channel")
 	threadHistory := flags.Bool("thread-history", false, "allow reviewer access to original development thread messages")
@@ -83,6 +84,12 @@ func register(options *cliOptions) *cobra.Command {
 		if *hook != "" {
 			repo.PostApproval = &ink.ApprovalHook{Command: []string{*hook}}
 			if err := repo.PostApproval.Validate(); err != nil {
+				return err
+			}
+		}
+		if *closeHook != "" {
+			repo.PostClose = &ink.CloseHook{Command: []string{*closeHook}}
+			if err := repo.PostClose.Validate(); err != nil {
 				return err
 			}
 		}

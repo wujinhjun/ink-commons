@@ -154,6 +154,40 @@
             }
           ]
         },
+        "post_close": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "type": "array",
+                  "prefixItems": [
+                    {
+                      "type": "string",
+                      "pattern": "^/"
+                    }
+                  ],
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3600
+                }
+              },
+              "required": [
+                "command"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "auto_merge": {
           "anyOf": [
             {
@@ -271,6 +305,40 @@
             ]
           },
           "post_approval": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "string",
+                        "pattern": "^/"
+                      }
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  },
+                  "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3600
+                  }
+                },
+                "required": [
+                  "command"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "post_close": {
             "anyOf": [
               {
                 "type": "object",

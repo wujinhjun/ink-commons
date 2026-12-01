@@ -351,12 +351,16 @@ func (e *Executor) NotifyTaskBlocked(ctx context.Context, session string, task e
 	}
 	// Keep Discord's message limit and suppress mentions in the reported reason.
 	reason = strings.TrimSpace(reason)
+	nextStep := ""
+	if !strings.Contains(reason, "ink work assign") {
+		nextStep = fmt.Sprintf("\n修复后可运行 \x60ink task retry --task %s\x60", task.TaskID)
+	}
 	if runes := []rune(reason); len(runes) > 650 {
 		reason = string(runes[:650]) + "…"
 	}
 	digest := sha256.Sum256([]byte("task.blocked:" + task.TaskID))
 	body := map[string]any{
-		"content":          fmt.Sprintf("同砚任务已阻塞（%s）\nPR %s\n提交 %s\n任务 %s\n原因 %s\n修复后可运行 \x60ink task retry --task %s\x60", task.Role, task.URL, task.SHA, task.TaskID, reason, task.TaskID),
+		"content":          fmt.Sprintf("同砚任务已阻塞（%s）\nPR %s\n提交 %s\n任务 %s\n原因 %s%s", task.Role, task.URL, task.SHA, task.TaskID, reason, nextStep),
 		"allowed_mentions": map[string]any{"parse": []string{}},
 		"nonce":            hex.EncodeToString(digest[:12]),
 		"enforce_nonce":    true,

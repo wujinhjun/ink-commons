@@ -50,6 +50,7 @@ func TestConfigCLIUsesCentralSocketAndPreservesTypedValues(t *testing.T) {
 	}{
 		{[]string{"config", "set", "reviewer_login", "reviewer[bot]", "--global"}, request{"POST", "", "reviewer_login", "", "", `"reviewer[bot]"`}},
 		{[]string{"config", "set", "post_approval", "null", "--repo", "acme/project"}, request{"POST", "acme/project", "post_approval", "", "", "null"}},
+		{[]string{"config", "set", "post_close", "null", "--repo", "acme/project"}, request{"POST", "acme/project", "post_close", "", "", "null"}},
 		{[]string{"config", "--global", "set"}, request{}}, // rejected before contacting daemon
 		{[]string{"config", "set", "auto_merge", `{"enabled":false}`, "--repo=acme/project"}, request{"POST", "acme/project", "auto_merge", "", "", `{"enabled":false}`}},
 		{[]string{"config", "get", "reviewer_login", "--repo", "acme/project", "--pr", "42", "--effective", "--json"}, request{"GET", "acme/project", "reviewer_login", "42", "true", ""}},
