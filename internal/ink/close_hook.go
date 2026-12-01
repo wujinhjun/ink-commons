@@ -41,7 +41,8 @@ type CloseHookRun struct {
 
 // Persist the event and any merge notice together. The work version at the
 // transition distinguishes a new close after a reopen, even at the same SHA.
-func (s *Service) reserveCloseHook(w *Work, previous Pull, cfg EffectiveConfig) {
+func (s *Service) recordObservedClose(w *Work, previous Pull, cfg EffectiveConfig) {
+	w.settleInterruptedMergeNotices(s.now())
 	hook := cfg.Repository.PostClose
 	pull := w.Pull
 	if hook == nil || pull.State != "closed" || !validSHA(pull.Head.SHA) ||

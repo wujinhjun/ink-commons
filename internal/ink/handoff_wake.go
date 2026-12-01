@@ -171,10 +171,8 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 	if recovering {
 		h.Wake.RecoveryAttempts++
 		h.Wake.RetryAt = s.now().Add(taskWakeRetryDelay(h.Wake.RecoveryAttempts))
-	} else {
-		// Reserve the wake before sending so interrupted dispatches retain their delay.
-		h.Wake.Attempts++
-		h.Wake.RetryAt = s.now().Add(taskWakeRetryDelay(h.Wake.Attempts))
+	} else if needsPreparation {
+		h.Wake.RetryAt = s.now().Add(taskWakeRetryDelay(1))
 	}
 	if err = s.store.saveWork(w); err != nil {
 		s.mu.Unlock()
@@ -208,6 +206,7 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 			s.warnError("task wake preparation failed", prepareErr, "repo", lw.Repo, "number", lw.Pull.Number)
 		} else {
 			lh.Wake.Preparation = "prepared"
+			lh.Wake.RetryAt = time.Time{}
 			lh.Assignee.Route = &prepared
 			lh.Wake.Error = ""
 			if lw.Task == lt {
@@ -229,12 +228,21 @@ func (s *Service) dispatchHandoff(ctx context.Context, id string, channelCheck r
 			return true, err
 		}
 	}
-	// Recheck after allocation. A delayed wake is harmless because claim performs
-	// the same eligibility check under the state lock.
+	// Reserve the wake only after preparation and the head recheck. A crash
+	// during sending still retains the attempt and its retry delay.
 	s.mu.Lock()
 	current, err := s.store.loadWork(id)
 	latest := current.findTask(t.ID)
 	eligible := err == nil && matchesObservation(ctx, current) && latest != nil && current.Task == latest && latest.Handoff != nil && latest.Handoff.State == "pending" && !current.executionBlocked()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && eligible {
+		state := &latest.Handoff.Wake
+		state.Attempts++
+		state.RetryAt = s.now().Add(taskWakeRetryDelay(state.Attempts))
+		err = s.store.saveWork(current)
+	}
 	s.mu.Unlock()
 	if err != nil || !eligible {
 		return true, err

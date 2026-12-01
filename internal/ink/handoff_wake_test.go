@@ -467,3 +467,54 @@ func TestAssignDeveloperWithoutSession(t *testing.T) {
 		}
 	}
 }
+
+func TestWakeBudgetStartsAfterPreparedHeadRecheck(t *testing.T) {
+	f := newHandoffFixture(t)
+	if _, err := f.s.changeConfig(f.repo.Repo, "execution.max_attempts", jsonValue(1), false); err != nil {
+		t.Fatal(err)
+	}
+	body := jsonValue(workChange{
+		Role: "reviewer", GitHubLogin: f.repo.ReviewerLogin,
+		Route: &execution.Route{Provider: "test", Target: "new-reviewer"},
+	})
+	out := httptest.NewRecorder()
+	f.s.Handler().ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/v1/work/acme/project/42/assign", strings.NewReader(string(body))))
+	if out.Code != http.StatusOK {
+		t.Fatalf("assign without session got %d: %s", out.Code, out.Body)
+	}
+
+	w := f.work(t)
+	ctx := context.WithValue(context.Background(), observationKey{}, prObservation{
+		repo: f.repo.Repo, number: f.pull.Number, head: f.pull.Head.SHA, version: w.Version,
+	})
+	upstream := f.s.up.http.Transport
+	reads := 0
+	f.s.up.http.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+		reads++
+		if reads == 2 {
+			out := httptest.NewRecorder()
+			out.WriteHeader(http.StatusServiceUnavailable)
+			return out.Result(), nil
+		}
+		return upstream.RoundTrip(r)
+	})
+	if err := f.s.dispatch(ctx, f.repo, f.pull.Number); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected transient head recheck error after preparation, got %v (reads=%d, prepares=%d, wakes=%d)", err, reads, f.executor.prepared, len(f.executor.wakes))
+	}
+	w = f.work(t)
+	wake := w.Task.Handoff.Wake
+	if f.executor.prepared != 1 || len(f.executor.wakes) != 0 || wake.Attempts != 0 ||
+		wake.Preparation != "prepared" || !wake.RetryAt.IsZero() || w.Task.Handoff.Assignee.Route.Session == "" {
+		t.Fatalf("preparation did not persist independently of the wake budget: %+v", wake)
+	}
+
+	f.restart(t)
+	if err := f.s.dispatch(ctx, f.repo, f.pull.Number); err != nil {
+		t.Fatal(err)
+	}
+	wake = f.work(t).Task.Handoff.Wake
+	if f.executor.prepared != 1 || len(f.executor.wakes) != 1 || wake.Attempts != 1 ||
+		wake.AcceptedAt == nil || wake.RetryAt.IsZero() || wake.Stopped != "" {
+		t.Fatalf("expected the first wake to use the saved session and one attempt: %+v", wake)
+	}
+}

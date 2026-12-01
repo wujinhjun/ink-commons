@@ -168,8 +168,7 @@ func (s *Service) saveObservation(repo Repository, pull Pull, reviews []Review, 
 		work.Reviews = mergeReviews(work.Reviews, reviews)
 	}
 	work.derive(s.now())
-	s.reserveCloseHook(work, previous, latest)
-	work.settleInterruptedMergeNotices(s.now())
+	s.recordObservedClose(work, previous, latest)
 	if work.Task != nil && work.Task.Delivery == "manual" && !taskStarted(work.Task) {
 		if err := s.freezeTaskConfig(work); err != nil {
 			return err

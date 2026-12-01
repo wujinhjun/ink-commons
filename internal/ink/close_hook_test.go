@@ -241,3 +241,57 @@ func TestApprovalNotificationTerminalRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestPostCloseReservedByHandoffVerification(t *testing.T) {
+	for _, state := range []string{"closed", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			f := newHandoffFixture(t)
+			output := installCloseTestHook(t, f.s, f.repo)
+			task := f.work(t).Task
+			f.claim(t, task, claimA, 200)
+			f.submit(t, task, claimA, HandoffSubmission{RequestID: "close-race", Handoff: true, ReviewID: 7, Outcome: "APPROVED"}, 200)
+			f.pull.State = "closed"
+			f.pull.Merged = state == "merged"
+			if f.pull.Merged {
+				f.pull.MergeCommitSHA = strings.Repeat("d", 40)
+			}
+			notifier := &notificationExecutor{requireACK: true}
+			f.s.providers["test"] = notifier
+
+			f.verify(t)
+			w := f.work(t)
+			if w.Phase != state || w.findTask(task.ID).Handoff.State != "superseded" ||
+				len(w.CloseHooks) != 1 || w.CloseHooks[0].State != "pending" {
+				t.Fatalf("verification did not stage closure atomically: phase=%q runs=%+v", w.Phase, w.CloseHooks)
+			}
+			id := w.CloseHooks[0].Payload.ID
+			if f.pull.Merged && (len(w.Notifications) != 1 || w.Notifications[0].Event != "pr_merged" ||
+				w.Notifications[0].SHA != f.pull.Head.SHA || w.readyCloseHook() != nil) {
+				t.Fatalf("verification omitted merge notice or gate: %+v", w.Notifications)
+			}
+			f.restart(t)
+			f.s.providers["test"] = notifier
+			installCloseTestUpstream(f.s, &f.pull)
+			f.s.Poll(context.Background())
+			f.s.hooks.wg.Wait()
+			if f.pull.Merged {
+				if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("hook started before merge notice ACK: %v", err)
+				}
+				if len(notifier.notices) != 1 {
+					t.Fatalf("expected one merge notice, got %d", len(notifier.notices))
+				}
+				receiptFirst(t, f.s, notifier.notices[0].EventID, true)
+				f.s.Poll(context.Background())
+				f.s.hooks.wg.Wait()
+			} else if len(notifier.notices) != 0 {
+				t.Fatal("unmerged close delivered a merge notice")
+			}
+			w = f.work(t)
+			event := readSingleCloseEvent(t, output)
+			if len(w.CloseHooks) != 1 || w.CloseHooks[0].State != "succeeded" || event.ID != id || event.State != state {
+				t.Fatalf("later poll duplicated or lost verification's hook: %+v %+v", w.CloseHooks, event)
+			}
+		})
+	}
+}

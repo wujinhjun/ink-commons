@@ -378,12 +378,20 @@ func (s *Service) verifyHandoff(ctx context.Context, snapshot *Work, task *Task)
 		if state != "submitted" {
 			h.FinishedAt = s.now()
 		}
+		previous := w.Pull
 		w.Pull = pull
 		if task.Role == "reviewer" {
 			w.Reviews = mergeReviews(w.Reviews, reviews)
 		}
 		w.Version++
 		w.derive(s.now())
+		if pull.State == "closed" {
+			cfg, err := s.store.effectiveConfig(w.Repo)
+			if err != nil {
+				return err
+			}
+			s.recordObservedClose(w, previous, cfg)
+		}
 	}
 	s.refreshWorkflow(w, s.now())
 	return s.store.saveWork(w)
