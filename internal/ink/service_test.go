@@ -187,7 +187,7 @@ func TestReviewLoopAndHumanTakeover(t *testing.T) {
 		t.Fatalf("developer dispatch: %+v, %v", w, executor.deliveries)
 	}
 
-	request("POST", "/v1/work/acme/project/42/assign", []byte(`{"role":"developer","github_login":"human-dev"}`), 200)
+	request("POST", "/v1/work/acme/project/42/assign", []byte(`{"role":"developer","github_login":"human-dev","human":true}`), 200)
 	w := work("changes_requested")
 	if w.Task.Delivery != "manual" || w.Developer.Route != nil || w.Origin == nil || w.Origin.Session != "dev-session" {
 		t.Fatalf("developer takeover: %+v", w)
@@ -198,7 +198,7 @@ func TestReviewLoopAndHumanTakeover(t *testing.T) {
 		t.Fatalf("re-review: %+v, %v", w, executor.deliveries)
 	}
 
-	request("POST", "/v1/work/acme/project/42/assign", []byte(`{"role":"reviewer","github_login":"human-reviewer"}`), 200)
+	request("POST", "/v1/work/acme/project/42/assign", []byte(`{"role":"reviewer","github_login":"human-reviewer","human":true}`), 200)
 	if w := work("review_pending"); w.Task.Delivery != "manual" {
 		t.Fatalf("reviewer takeover: %+v", w)
 	}

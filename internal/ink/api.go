@@ -18,6 +18,7 @@ import (
 )
 
 type workChange struct {
+	Human         bool             `json:"human,omitempty"`
 	GitHubCommand string           `json:"github_command,omitempty"`
 	TaskID        string           `json:"task_id,omitempty"`
 	AttemptID     string           `json:"attempt_id,omitempty"`
@@ -227,6 +228,12 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
+		if action == "link" || action == "assign" {
+			if err := change.validateAssignee(); err != nil {
+				fail(w, err)
+				return
+			}
+		}
 		if change.Route != nil {
 			allocate := action == "assign" && (change.Role == "reviewer" || change.Role == "developer")
 			if err := execution.ValidateDestination(s.providers, *change.Route, allocate); err != nil {
@@ -254,10 +261,18 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if action == "link" && work.Linked {
+		if !sameAssignee(work.Developer, change.assignee()) {
+			fail(w, apiError{409, "PR already linked; use ink work assign --role developer to update the developer assignment"})
+			return
+		}
+		reply(w, 200, work)
+		return
+	}
 	// Return an existing reviewer assignment even during delivery so a
 	// repeated request cannot reset the task or allocate another session.
 	if action == "assign" && change.Role == "reviewer" && work.Linked {
-		requested := Assignee{GitHubLogin: strings.TrimSpace(change.GitHubLogin), GitHubCommand: strings.TrimSpace(change.GitHubCommand), Route: change.Route}
+		requested := change.assignee()
 		sameAssignment := sameReviewer(work.Reviewer, requested)
 		if !sameAssignment && requested.Route != nil && requested.Route.Session == "" {
 			configured := work.ReviewerOverride
@@ -359,23 +374,35 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, work)
 }
 
+func (change workChange) validateAssignee() error {
+	if change.Human {
+		if change.Route != nil || strings.TrimSpace(change.GitHubCommand) != "" {
+			return apiError{400, "human=true cannot be combined with route or github_command"}
+		}
+		if strings.TrimSpace(change.GitHubLogin) == "" {
+			return apiError{400, "human=true requires github_login"}
+		}
+	} else if change.Route == nil {
+		return apiError{400, "execution route is required; specify human=true (--human in the CLI) for a human assignee"}
+	}
+	return nil
+}
+
+func (change workChange) assignee() Assignee {
+	return Assignee{GitHubLogin: strings.TrimSpace(change.GitHubLogin), GitHubCommand: strings.TrimSpace(change.GitHubCommand), Route: change.Route}
+}
+
 func applyChange(work *Work, action string, change workChange, now time.Time) error {
-	assignee := Assignee{GitHubLogin: strings.TrimSpace(change.GitHubLogin), GitHubCommand: strings.TrimSpace(change.GitHubCommand), Route: change.Route}
+	assignee := change.assignee()
 	switch action {
 	case "link":
-		if assignee.GitHubLogin == "" && assignee.Route == nil {
-			return apiError{400, "specify a developer login or an execution destination"}
-		}
-		if work.Linked {
-			return apiError{409, "PR already linked"}
-		}
 		work.Linked, work.Origin, work.Developer = true, change.Route, assignee
 		work.DeveloperOverride = cloneAssignee(assignee)
 	case "assign":
 		if !work.Linked {
 			return apiError{409, "link the PR first"}
 		}
-		if assignee.GitHubLogin == "" && (change.Role == "reviewer" || assignee.Route == nil) {
+		if change.Role == "reviewer" && assignee.GitHubLogin == "" {
 			return apiError{400, "specify the assignee GitHub login"}
 		}
 		if change.Role == "developer" {
@@ -437,15 +464,20 @@ func applyChange(work *Work, action string, change workChange, now time.Time) er
 }
 
 func sameReviewer(current, requested Assignee) bool {
+	if current.Route != nil && requested.Route != nil && requested.Route.Session == "" {
+		want := *requested.Route
+		want.Session = current.Route.Session
+		requested.Route = &want
+	}
+	return sameAssignee(current, requested)
+}
+
+func sameAssignee(current, requested Assignee) bool {
 	if current.GitHubCommand != requested.GitHubCommand || !strings.EqualFold(current.GitHubLogin, requested.GitHubLogin) {
 		return false
 	}
 	if current.Route == nil || requested.Route == nil {
 		return current.Route == nil && requested.Route == nil
 	}
-	want := *requested.Route
-	if want.Session == "" {
-		want.Session = current.Route.Session
-	}
-	return *current.Route == want
+	return *current.Route == *requested.Route
 }

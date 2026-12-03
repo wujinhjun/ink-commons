@@ -34,7 +34,14 @@ ink register --task-mode cooperative --github-login REVIEWER --provider PROVIDER
 - `task.handoff.wake.accepted_at` 表示 cc-connect 最近一次受理唤醒的时间。
 - `task.handoff.claimed_at` 表示 reviewer 已领取任务。
 
-初次请求错误保存在 `task.handoff.wake.allocation_error`，最近的失败显示在 `task.handoff.wake.error`。连续六次查询仍无法确认唯一线程、Discord 明确拒绝创建，或旧任务缺少分配记录时，先核实 Discord 端的线程，再用 `ink review --session discord:THREAD_ID` 指定已核实的会话。结果不明期间，同砚只查询已有线程。
+初次请求错误保存在 `task.handoff.wake.allocation_error`，最近的失败显示在 `task.handoff.wake.error`。连续六次查询仍无法确认唯一线程、Discord 明确拒绝创建，或旧任务缺少分配记录时，先核实 Discord 端的线程，再用以下命令绑定会话。结果不明期间，同砚只查询已有线程。
+
+```sh
+ink review --github-login LOGIN --provider PROVIDER --target PROJECT \
+  --session discord:THREAD_ID PR_URL
+```
+
+如果审查者配置了专用的 GitHub 命令，同时传入 `--github-command COMMAND`。
 
 ## Agent 初始化与回合边界
 

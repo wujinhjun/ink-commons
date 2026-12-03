@@ -13,20 +13,26 @@ Work commands accept a GitHub PR URL or an `OWNER/REPO#NUMBER` reference. The da
 ```sh
 ink work list --json
 ink work show 'owner/repo#42'
-ink work link 'owner/repo#42' --github-login developer
+ink work link 'owner/repo#42' --human --github-login developer
+ink work link 'owner/repo#43' --github-login developer-bot \
+  --provider dev --target dev-project --session dev-session
 ink work assign 'owner/repo#42' --role reviewer --github-login reviewer-bot \
   --provider reviews --target review-project --session review-session
+ink work assign 'owner/repo#42' --role developer --human --github-login new-developer
+ink review 'owner/repo#42' --human --github-login human-reviewer
 ink work retry 'owner/repo#42'
 ink work confirm-stopped 'owner/repo#42' --task TASK_ID --attempt ATTEMPT_ID \
   --stopped --reason 'Verified the executor and delayed delivery have stopped'
 ```
 
 - `list` and `show` read the stored GitHub snapshot and workflow state. JSON includes the task and attempt details needed for follow-up.
-- `link` records the developer's origin. Supply a GitHub login or a complete provider, target and session. Use the same route flags with `assign` to change a role's destination. An allocating reviewer route can use `--parent`.
+- `link` records the developer's origin. For an agent, supply all of `--provider`, `--target` and `--session` together. With none of those flags, Ink reads `INK_PROVIDER`, `INK_TARGET` and `INK_SESSION`. Repeating the same link preserves the active task. Use `assign --role developer` to update the developer.
+- `assign` replaces the full assignment for the role. Agent assignments require explicit `--provider` and `--target`. Use `--session` to bind an existing session or `--parent` to specify a parent for allocation. Reviewers also require `--github-login`.
+- Human assignments require `--human` and `--github-login`. Use route flags and `--github-command` only for agent assignments.
 - `retry` resets a retryable legacy task after earlier executions are settled. Cooperative tasks use `ink task retry` with the original claim credential.
 - `confirm-stopped` records a verified attempt outcome. Confirm the executor has stopped and cannot restart delayed delivery before recording it.
 
-`ink review --github-login LOGIN PR_URL` remains a shortcut for reviewer assignment. It accepts `--github-command` and the route flags.
+`ink review PR_URL|OWNER/REPO#NUMBER` is a shortcut for `ink work assign --role reviewer` and follows the same flag requirements.
 
 ## Repositories and configuration
 

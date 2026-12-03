@@ -98,7 +98,7 @@ esac
 		}
 	}
 	awaitWork(func(w ink.Work) bool { return w.Pull.Head.SHA == sha })
-	res, err := local.Post(workURL+"/link", "application/json", strings.NewReader(`{"github_login":"developer"}`))
+	res, err := local.Post(workURL+"/link", "application/json", strings.NewReader(`{"github_login":"developer","human":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}

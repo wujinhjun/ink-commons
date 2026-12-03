@@ -22,6 +22,9 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	t.Setenv("INK_DATA_DIR", filepath.Join(dir, "unused"))
+	t.Setenv("INK_PROVIDER", "environment")
+	t.Setenv("INK_TARGET", "env-project")
+	t.Setenv("INK_SESSION", "env-session")
 	expected := make(chan struct{ method, path, key string }, 1)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		want := <-expected
@@ -32,6 +35,24 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 			var body map[string]json.RawMessage
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body[want.key] == nil {
 				t.Errorf("missing %s in request: %v", want.key, err)
+			}
+			if want.key == "human" && (string(body["human"]) != "true" || body["route"] != nil || body["github_command"] != nil) {
+				t.Errorf("unexpected human assignment: %v", body)
+			}
+			if want.key == "route" {
+				wantRoute := `{"provider":"environment","target":"env-project","session":"env-session"}`
+				if r.URL.Path == "/v1/work/acme/project/43/link" {
+					wantRoute = `{"provider":"explicit","target":"dev","session":"dev-session"}`
+				}
+				if strings.HasSuffix(r.URL.Path, "/assign") {
+					wantRoute = `{"provider":"explicit","target":"review","parent":"review-parent"}`
+					if string(body["role"]) != `"reviewer"` || string(body["github_command"]) != `"review-cli"` {
+						t.Errorf("unexpected reviewer assignment: %v", body)
+					}
+				}
+				if string(body["route"]) != wantRoute || body["human"] != nil {
+					t.Errorf("route = %s, want %s with no human flag", body["route"], wantRoute)
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -66,8 +87,13 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 	}{
 		{[]string{"--data", dir, "work", "--json", "list"}, "GET", "/v1/work", ""},
 		{[]string{"work", "--data", dir, "show", ref, "--json"}, "GET", "/v1/work/acme/project/42", ""},
-		{[]string{"work", "link", ref, "--github-login", "developer", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/link", "github_login"},
-		{[]string{"work", "assign", ref, "--role", "reviewer", "--data=" + dir, "--github-login", "reviewer", "--json"}, "POST", "/v1/work/acme/project/42/assign", "role"},
+		{[]string{"work", "link", ref, "--github-login", "developer", "--human", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/link", "human"},
+		{[]string{"work", "link", ref, "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/link", "route"},
+		{[]string{"work", "link", "acme/project#43", "--provider", "explicit", "--target", "dev", "--session", "dev-session", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/43/link", "route"},
+		{[]string{"work", "assign", ref, "--role", "reviewer", "--data=" + dir, "--github-login", "reviewer", "--human", "--json"}, "POST", "/v1/work/acme/project/42/assign", "human"},
+		{[]string{"work", "assign", ref, "--role", "reviewer", "--github-login", "reviewer", "--github-command", "review-cli", "--provider", "explicit", "--target", "review", "--parent", "review-parent", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/assign", "route"},
+		{[]string{"review", "https://github.com/acme/project/pull/42", "--github-login", "reviewer", "--github-command", "review-cli", "--provider", "explicit", "--target", "review", "--parent", "review-parent", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/assign", "route"},
+		{[]string{"review", ref, "--github-login", "reviewer", "--human", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/assign", "human"},
 		{[]string{"work", "retry", ref, "--json", "--data", dir}, "POST", "/v1/work/acme/project/42/retry", ""},
 		{[]string{"work", "confirm-stopped", "--task", "task", ref, "--reason", "verified exit", "--attempt", "attempt", "--stopped", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/confirm-stopped", "attempt_id"},
 		{[]string{"repo", "list", "--data", dir, "--json"}, "GET", "/v1/repositories", ""},
@@ -93,6 +119,54 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 	}
 	if err := json.Unmarshal(result, &doctor); err != nil || !doctor.OK || len(doctor.Checks) != 4 {
 		t.Fatalf("unexpected doctor report: %s", result)
+	}
+}
+
+func TestAssigneeCommandsRejectInvalidFlagsBeforeRequest(t *testing.T) {
+	t.Setenv("INK_PROVIDER", "env-provider")
+	t.Setenv("INK_TARGET", "env-target")
+	t.Setenv("INK_SESSION", "env-session")
+	const ref = "acme/project#42"
+	for _, command := range [][]string{
+		{"work", "link", ref},
+		{"work", "assign", ref, "--role", "developer"},
+		{"work", "assign", ref, "--role", "reviewer"},
+		{"review", ref},
+	} {
+		for _, flag := range []string{"github-command", "provider", "target", "session", "parent"} {
+			if command[1] == "link" && flag == "parent" {
+				continue
+			}
+			args := append(append([]string{}, command...), "--human", "--github-login=person", "--"+flag+"=")
+			if err := run(args); err == nil || !strings.Contains(err.Error(), "--human cannot be combined") {
+				t.Errorf("%v: %v", args, err)
+			}
+		}
+		args := append(append([]string{}, command...), "--human", "--github-login=  ")
+		if err := run(args); err == nil || !strings.Contains(err.Error(), "--github-login is required") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"work", "link", ref, "--parent", "channel"}, "invalid flags"},
+		{[]string{"work", "link", ref, "--provider", "provider", "--target", "target"}, "provide all of --provider, --target and --session"},
+		{[]string{"work", "link", ref, "--session="}, "provide all of --provider, --target and --session"},
+		{[]string{"work", "link", ref, "--provider", "provider", "--target", "target", "--session="}, "or pass --human"},
+		{[]string{"work", "assign", ref, "--role", "developer", "--github-login", "person"}, "--provider and --target are required"},
+		{[]string{"work", "assign", ref, "--role", "reviewer", "--target", "review", "--github-login", "reviewer"}, "--provider and --target are required"},
+		{[]string{"review", ref, "--github-login", "reviewer", "--github-command", "review-cli"}, "--provider and --target are required"},
+		{[]string{"review", ref, "--provider", "provider", "--target", "review"}, "--github-login is required"},
+	} {
+		if err := run(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	t.Setenv("INK_SESSION", "")
+	if err := run([]string{"work", "link", ref, "--github-login", "developer"}); err == nil || !strings.Contains(err.Error(), "or pass --human") {
+		t.Errorf("partial route from environment: %v", err)
 	}
 }
 
