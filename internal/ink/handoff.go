@@ -445,7 +445,7 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 				if h.Wake.Preparation == "preparing" {
 					message := "Conversation allocation is unresolved. Verify and bind an existing session."
 					if t.Role == "reviewer" {
-						message = "Conversation allocation is unresolved. Verify the thread, then bind it with ink review --session."
+						message = "Conversation allocation is unresolved. Verify the thread, then use ink review --github-login LOGIN --provider PROVIDER --target PROJECT --session SESSION PR_URL. Include --github-command if configured."
 					}
 					if h.Wake.RecoveryStopped {
 						message = "Conversation recovery was stopped. Assign a verified session."
