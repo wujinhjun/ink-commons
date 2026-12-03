@@ -28,6 +28,7 @@ ink work confirm-stopped 'owner/repo#42' --task TASK_ID --attempt ATTEMPT_ID \
 - `list` and `show` read the stored GitHub snapshot and workflow state. JSON includes the task and attempt details needed for follow-up.
 - `link` records the developer's origin. For an agent, supply all of `--provider`, `--target` and `--session` together. With none of those flags, Ink reads `INK_PROVIDER`, `INK_TARGET` and `INK_SESSION`. Repeating the same link preserves the active task. Use `assign --role developer` to update the developer.
 - `assign` replaces the full assignment for the role. Agent assignments require explicit `--provider` and `--target`. Use `--session` to bind an existing session or `--parent` to specify a parent for allocation. Reviewers also require `--github-login`.
+- Repeating the same reviewer assignment without `--parent` preserves its bound session and task. When allocating a session for the configured reviewer on its configured provider and target, omitting `--parent` uses the effective `reviewer_route.parent`. Pass a different `--parent` to move the review to another channel.
 - Human assignments require `--human` and `--github-login`. Use route flags and `--github-command` only for agent assignments.
 - `retry` resets a retryable legacy task after earlier executions are settled. Cooperative tasks use `ink task retry` with the original claim credential.
 - `confirm-stopped` records a verified attempt outcome. Confirm the executor has stopped and cannot restart delayed delivery before recording it.

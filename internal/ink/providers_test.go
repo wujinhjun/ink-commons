@@ -3,8 +3,10 @@
 package ink
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -106,6 +108,109 @@ func TestHTTPProviderDispatchWithoutCCConnect(t *testing.T) {
 	work := st.Work["acme/project#3"]
 	if work.Task.Delivery != "accepted" || work.Reviewer.Route.Session != "review-session/3" || strings.Join(requests, ",") != "prepare,deliver" {
 		t.Fatalf("unexpected work or duplicate delivery: %+v, %v", work, requests)
+	}
+}
+
+func TestReviewerAssignmentRespectsParentAfterAllocation(t *testing.T) {
+	for _, tc := range []struct {
+		name, defaultParent, initialParent, requestedParent, wantParent string
+		started, preserve                                               bool
+	}{
+		{name: "replay repository default", defaultParent: "default", wantParent: "default", started: true, preserve: true},
+		{name: "explicit move", defaultParent: "default", requestedParent: "other", wantParent: "other", started: true},
+		{name: "replay active override", defaultParent: "default", initialParent: "other", wantParent: "other", started: true, preserve: true},
+		{name: "use default over pending override", defaultParent: "default", initialParent: "other", wantParent: "default"},
+		{name: "replay pending default", defaultParent: "default", wantParent: "default", preserve: true},
+		{name: "replay resolved parent", started: true, preserve: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var allocations, deliveries int
+			client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+				var req httpagent.Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Fatal(err)
+				}
+				out := httptest.NewRecorder()
+				switch req.Operation {
+				case "placement":
+					parent := req.Route.Parent
+					if parent == "" {
+						parent = "derived"
+					}
+					reply(out, 200, httpagent.Response{Placement: &execution.ReviewPlacement{Parent: parent, Session: req.Route.Session}})
+				case "prepare":
+					allocations++
+					reply(out, 200, httpagent.Response{Session: fmt.Sprintf("session-%d", allocations)})
+				case "deliver":
+					deliveries++
+					reply(out, 200, httpagent.Response{Status: "accepted"})
+				default:
+					t.Fatalf("unexpected adapter operation: %s", req.Operation)
+				}
+				return out.Result(), nil
+			})}
+			executor, err := httpagent.New(client, "http://127.0.0.1:5000/execute", "", []string{"placement", "prepare", "deliver"}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := Repository{Repo: "acme/project", ReviewerLogin: "reviewer", ReviewerCommand: "review-cli",
+				ReviewerRoute: &execution.Route{Provider: "http", Target: "reviewer", Parent: tc.defaultParent}}
+			s, _ := centralConfigService(t, Config{Repositories: []Repository{repo}}, map[string]execution.Executor{"http": executor})
+			pull := Pull{Number: 42, State: "open"}
+			pull.Head.SHA = strings.Repeat("a", 40)
+			if err := s.observe(repo, pull, nil); err != nil {
+				t.Fatal(err)
+			}
+			if out := requestWorkChange(s, "link", workChange{GitHubLogin: "developer", Human: true}); out.Code != http.StatusOK {
+				t.Fatalf("link got %d %s", out.Code, out.Body)
+			}
+			assign := func(parent string) {
+				t.Helper()
+				out := requestWorkChange(s, "assign", workChange{Role: "reviewer", GitHubLogin: "reviewer", GitHubCommand: "review-cli",
+					Route: &execution.Route{Provider: "http", Target: "reviewer", Parent: parent}})
+				if out.Code != http.StatusOK {
+					t.Fatalf("assign got %d %s", out.Code, out.Body)
+				}
+			}
+			dispatch := func() {
+				t.Helper()
+				if err := s.dispatch(context.Background(), repo, pull.Number); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.initialParent != "" {
+				assign(tc.initialParent)
+			}
+			if tc.started {
+				dispatch()
+			}
+			before := notificationWork(t, s, repo, pull)
+			if tc.started && (before.Reviewer.Route.Session != "session-1" || before.Task.Delivery != "accepted") {
+				t.Fatalf("review did not start: %+v, %+v", before.Reviewer.Route, before.Task)
+			}
+			assign(tc.requestedParent)
+			after := notificationWork(t, s, repo, pull)
+			if tc.preserve {
+				if *after.Reviewer.Route != *before.Reviewer.Route || !bytes.Equal(jsonValue(after.Task), jsonValue(before.Task)) {
+					t.Fatalf("assignment changed reviewer route or task: %+v, %+v", after.Reviewer.Route, after.Task)
+				}
+			} else if after.Task.ID == before.Task.ID || after.Reviewer.Route.Parent != tc.wantParent || after.Reviewer.Route.Session != "" {
+				t.Fatalf("assignment did not replace reviewer route and task: %+v, %+v", after.Reviewer.Route, after.Task)
+			}
+			if route := after.ReviewerOverride.Route; route.Parent != tc.wantParent || route.Session != "" {
+				t.Fatalf("unexpected override route: %+v", route)
+			}
+			assign(tc.requestedParent)
+			if replay := notificationWork(t, s, repo, pull); !bytes.Equal(jsonValue(replay), jsonValue(after)) {
+				t.Fatal("repeating the assignment changed stored work")
+			}
+			if tc.started && tc.preserve {
+				dispatch()
+				if allocations != 1 || deliveries != 1 {
+					t.Fatalf("assignment repeated adapter calls: %d allocations, %d deliveries", allocations, deliveries)
+				}
+			}
+		})
 	}
 }
 
