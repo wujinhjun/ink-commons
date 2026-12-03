@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,7 +27,7 @@ func readContext(options *cliOptions) *cobra.Command {
 		if len(args) != 1 || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(*sha) {
 			return errors.New("usage: ink context --sha HEAD_SHA [--before CURSOR] PR_URL")
 		}
-		path, err := reviewPath(args[0])
+		path, err := prURLWorkPath(args[0])
 		if err != nil {
 			return err
 		}
@@ -40,7 +39,7 @@ func readContext(options *cliOptions) *cobra.Command {
 		if *before != "" {
 			query.Set("before", *before)
 		}
-		res, err := localClient(dir, 30*time.Second).Get("http://ink" + strings.TrimSuffix(path, "/assign") + "/context?" + query.Encode())
+		res, err := localClient(dir, 30*time.Second).Get("http://ink" + path + "/context?" + query.Encode())
 		if err != nil {
 			return errors.New("daemon unavailable while reading context")
 		}

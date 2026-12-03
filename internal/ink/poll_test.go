@@ -353,7 +353,7 @@ func TestObservationDoesNotOverwriteConcurrentAssignment(t *testing.T) {
 	f.s.up.http.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/reviews") {
 			changed.Do(func() {
-				req := httptest.NewRequest(http.MethodPost, "/v1/work/acme/project/42/assign", strings.NewReader(`{"role":"reviewer","github_login":"replacement"}`))
+				req := httptest.NewRequest(http.MethodPost, "/v1/work/acme/project/42/assign", strings.NewReader(`{"role":"reviewer","github_login":"replacement","human":true}`))
 				out := httptest.NewRecorder()
 				f.s.Handler().ServeHTTP(out, req)
 				if out.Code != http.StatusOK {

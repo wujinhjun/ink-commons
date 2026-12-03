@@ -69,7 +69,7 @@ func TestHTTPProviderDispatchWithoutCCConnect(t *testing.T) {
 	if err := service.observe(repo, pull, nil); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest("POST", "/v1/work/acme/project/3/link", strings.NewReader(`{"github_login":"human-dev"}`))
+	request := httptest.NewRequest("POST", "/v1/work/acme/project/3/link", strings.NewReader(`{"github_login":"human-dev","human":true}`))
 	response := httptest.NewRecorder()
 	service.Handler().ServeHTTP(response, request)
 	if response.Code != 200 {
@@ -177,7 +177,7 @@ func TestReviewPlacementHonorsExplicitParent(t *testing.T) {
 			}
 			request("link", `{"route":{"provider":"chat","target":"developer","session":"discord:123"}}`)
 			if takeover {
-				request("assign", `{"role":"developer","github_login":"human-dev"}`)
+				request("assign", `{"role":"developer","github_login":"human-dev","human":true}`)
 			}
 			if mode != "repository default" {
 				parentJSON := ""
@@ -242,7 +242,7 @@ func TestReviewerAssignmentRejectsMissingSourceBeforeMutation(t *testing.T) {
 		t.Fatalf("wrong unlinked error precedence: %d %s", response.Code, response.Body)
 	}
 	response = httptest.NewRecorder()
-	service.Handler().ServeHTTP(response, httptest.NewRequest("POST", "/v1/work/acme/project/3/link", strings.NewReader(`{"github_login":"human-dev"}`)))
+	service.Handler().ServeHTTP(response, httptest.NewRequest("POST", "/v1/work/acme/project/3/link", strings.NewReader(`{"github_login":"human-dev","human":true}`)))
 	if response.Code != 200 {
 		t.Fatalf("link failed: %s", response.Body)
 	}
@@ -329,7 +329,7 @@ func TestDirectHTTPAllocationUsesFindAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := httptest.NewRecorder()
-	s.Handler().ServeHTTP(out, httptest.NewRequest("POST", "/v1/work/acme/project/3/link", strings.NewReader(`{"github_login":"developer"}`)))
+	s.Handler().ServeHTTP(out, httptest.NewRequest("POST", "/v1/work/acme/project/3/link", strings.NewReader(`{"github_login":"developer","human":true}`)))
 	if out.Code != 200 {
 		t.Fatalf("link failed: %s", out.Body)
 	}
@@ -414,7 +414,7 @@ func TestInvalidPreparationLeavesPendingTaskOpenToProviderCorrection(t *testing.
 			}
 			response := httptest.NewRecorder()
 			s.Handler().ServeHTTP(response, httptest.NewRequest("POST", "/v1/work/acme/project/3/link",
-				strings.NewReader(`{"github_login":"developer"}`)))
+				strings.NewReader(`{"github_login":"developer","human":true}`)))
 			if response.Code != http.StatusOK {
 				t.Fatalf("link failed: %s", response.Body)
 			}

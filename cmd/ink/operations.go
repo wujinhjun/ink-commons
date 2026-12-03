@@ -30,6 +30,7 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 	flags := command.Flags()
 	var input struct {
 		ink.Assignee
+		Human     bool   `json:"human,omitempty"`
 		Role      string `json:"role,omitempty"`
 		TaskID    string `json:"task_id,omitempty"`
 		AttemptID string `json:"attempt_id,omitempty"`
@@ -41,12 +42,7 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 	case "list":
 		command.Use, command.Args = "list", cobra.NoArgs
 	case "link", "assign":
-		flags.StringVar(&input.GitHubLogin, "github-login", "", "assignee GitHub login")
-		flags.StringVar(&input.GitHubCommand, "github-command", "", "assignee GitHub CLI or App command")
-		flags.StringVar(&route.Provider, "provider", "", "execution provider")
-		flags.StringVar(&route.Target, "target", "", "execution target")
-		flags.StringVar(&route.Parent, "parent", "", "parent for new execution sessions")
-		flags.StringVar(&route.Session, "session", "", "existing execution session")
+		assigneeFlags(command, &input.Assignee, &route, &input.Human, action == "link")
 		if action == "assign" {
 			flags.StringVar(&input.Role, "role", "", "reviewer or developer")
 			_ = command.MarkFlagRequired("role")
@@ -82,13 +78,12 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 		var payload any
 		if action != "show" {
 			method, path = http.MethodPost, path+"/"+action
-			if action != "retry" {
-				if route != (execution.Route{}) {
-					if strings.TrimSpace(route.Provider) == "" || strings.TrimSpace(route.Target) == "" {
-						return errors.New("--provider and --target are required for an execution route")
-					}
-					input.Route = &route
+			if action == "link" || action == "assign" {
+				if err := validateAssigneeFlags(cmd, &input.Assignee, route, input.Human, action == "link", input.Role == "reviewer"); err != nil {
+					return err
 				}
+			}
+			if action != "retry" {
 				payload = input
 			}
 		}
@@ -105,6 +100,51 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 	return command
 }
 
+func assigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route *execution.Route, human *bool, link bool) {
+	flags := cmd.Flags()
+	flags.BoolVar(human, "human", false, "assign a human without an execution route")
+	flags.StringVar(&assignee.GitHubLogin, "github-login", "", "assignee GitHub login")
+	flags.StringVar(&assignee.GitHubCommand, "github-command", "", "assignee GitHub CLI or App command")
+	flags.StringVar(&route.Provider, "provider", "", "execution provider")
+	flags.StringVar(&route.Target, "target", "", "execution target")
+	flags.StringVar(&route.Session, "session", "", "existing execution session")
+	if !link {
+		flags.StringVar(&route.Parent, "parent", "", "parent for new execution sessions")
+	}
+}
+
+func validateAssigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route execution.Route, human, link, reviewer bool) error {
+	flags := cmd.Flags()
+	provider, target, session := flags.Changed("provider"), flags.Changed("target"), flags.Changed("session")
+	assignee.GitHubLogin = strings.TrimSpace(assignee.GitHubLogin)
+	assignee.GitHubCommand = strings.TrimSpace(assignee.GitHubCommand)
+	if human {
+		if provider || target || session || flags.Changed("parent") || flags.Changed("github-command") {
+			return errors.New("--human cannot be combined with --github-command or execution route flags")
+		}
+	} else {
+		if link {
+			switch {
+			case !provider && !target && !session:
+				route = routeFromEnv(os.Getenv)
+			case !provider || !target || !session:
+				return errors.New("provide all of --provider, --target and --session together, or pass --human")
+			}
+		}
+		if !route.Valid(!link) {
+			if link {
+				return errors.New("link requires an execution route with provider, target and session; supply all three flags or INK_PROVIDER, INK_TARGET and INK_SESSION, or pass --human")
+			}
+			return errors.New("--provider and --target are required for an execution route; pass --human for a human assignee")
+		}
+		assignee.Route = &route
+	}
+	if (human || reviewer) && assignee.GitHubLogin == "" {
+		return errors.New("--github-login is required for a human assignee or a reviewer")
+	}
+	return nil
+}
+
 func workPath(value string) (string, error) {
 	if repo, raw, ok := strings.Cut(value, "#"); ok {
 		number, err := strconv.Atoi(raw)
@@ -112,11 +152,11 @@ func workPath(value string) (string, error) {
 			return fmt.Sprintf("/v1/work/%s/%d", strings.ToLower(repo), number), nil
 		}
 	}
-	path, err := reviewPath(value)
+	path, err := prURLWorkPath(value)
 	if err != nil {
 		return "", errors.New("expected PR_URL or OWNER/REPO#NUMBER")
 	}
-	return strings.TrimSuffix(path, "/assign"), nil
+	return path, nil
 }
 
 func printWork(work ink.Work) {

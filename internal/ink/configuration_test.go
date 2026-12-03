@@ -285,10 +285,10 @@ func TestEffectivePRConfigShowsExplicitSources(t *testing.T) {
 	}
 	st, _ := loadFixture(s.store)
 	w := st.Work[key(repo.Repo, 42)]
-	if err := applyChange(w, "link", workChange{GitHubLogin: "dev"}, time.Now()); err != nil {
+	if err := applyChange(w, "link", workChange{GitHubLogin: "dev", Human: true}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyChange(w, "assign", workChange{Role: "reviewer", GitHubLogin: "explicit"}, time.Now()); err != nil {
+	if err := applyChange(w, "assign", workChange{Role: "reviewer", GitHubLogin: "explicit", Human: true}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := saveFixture(s.store, st); err != nil {
@@ -364,7 +364,7 @@ func TestEqualReviewerAssignmentStillPinsPROverride(t *testing.T) {
 	}
 	st, _ := loadFixture(s.store)
 	w := st.Work[key(repo.Repo, 42)]
-	if err := applyChange(w, "link", workChange{GitHubLogin: "dev"}, time.Now()); err != nil {
+	if err := applyChange(w, "link", workChange{GitHubLogin: "dev", Human: true}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	taskID := w.Task.ID
@@ -372,7 +372,7 @@ func TestEqualReviewerAssignmentStillPinsPROverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := httptest.NewRecorder()
-	s.Handler().ServeHTTP(out, httptest.NewRequest("POST", "/v1/work/acme/project/42/assign", strings.NewReader(`{"role":"reviewer","github_login":"original"}`)))
+	s.Handler().ServeHTTP(out, httptest.NewRequest("POST", "/v1/work/acme/project/42/assign", strings.NewReader(`{"role":"reviewer","github_login":"original","human":true}`)))
 	if out.Code != 200 {
 		t.Fatal(out.Code, out.Body)
 	}
