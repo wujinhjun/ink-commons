@@ -257,7 +257,8 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, work)
 		return
 	}
-	if _, err := s.store.effectiveConfig(repo); err != nil {
+	effective, err := s.store.effectiveConfig(repo)
+	if err != nil {
 		fail(w, err)
 		return
 	}
@@ -272,13 +273,26 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 	// Return an existing reviewer assignment even during delivery so a
 	// repeated request cannot reset the task or allocate another session.
 	if action == "assign" && change.Role == "reviewer" && work.Linked {
+		configured := work.ReviewerOverride
+		if configured == nil && work.RoundConfig != nil && work.RoundConfig.SHA == work.Pull.Head.SHA {
+			configured = &work.RoundConfig.Reviewer
+		}
 		requested := change.assignee()
-		sameAssignment := sameReviewer(work.Reviewer, requested)
-		if !sameAssignment && requested.Route != nil && requested.Route.Session == "" {
-			configured := work.ReviewerOverride
-			if configured == nil && work.RoundConfig != nil && work.RoundConfig.SHA == work.Pull.Head.SHA {
-				configured = &work.RoundConfig.Reviewer
+		currentRoute := work.Reviewer.Route
+		hasSession := currentRoute != nil && currentRoute.Session != ""
+		if hasSession && requested.Route != nil && requested.Route.Parent == "" && sameReviewer(work.Reviewer, requested) {
+			// Keep the bound parent for a replay. If placement resolved a
+			// parentless policy, preserve that policy for subsequent rounds.
+			if configured == nil || configured.Route == nil || configured.Route.Parent != "" || !sameReviewer(*configured, requested) {
+				change.Route = cloneRoute(requested.Route)
+				change.Route.Parent = currentRoute.Parent
 			}
+		} else if strings.EqualFold(requested.GitHubLogin, effective.Repository.ReviewerLogin) {
+			change.Route = allocationRoute(effective.Repository, requested.Route)
+		}
+		requested.Route = change.Route
+		sameAssignment := sameReviewer(work.Reviewer, requested)
+		if !sameAssignment && !hasSession && requested.Route != nil && requested.Route.Session == "" {
 			sameAssignment = configured != nil && sameReviewer(*configured, requested)
 		}
 		if requested.GitHubLogin != "" && sameAssignment {
@@ -326,26 +340,25 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 	if action == "assign" && change.Role == "reviewer" && change.Route != nil {
 		route := *change.Route
 		preparation := execution.Delivery{Role: "reviewer", Source: reviewSource(work)}
-		if repository, ok := s.repo(repo); ok {
-			repository.ReviewerRoute = change.Route
-			if err := repository.ValidateReviewFeatures(); err != nil {
+		repository := effective.Repository
+		repository.ReviewerRoute = change.Route
+		if err := repository.ValidateReviewFeatures(); err != nil {
+			fail(w, apiError{400, err.Error()})
+			return
+		}
+		if err := s.validateEffective(repository); err != nil {
+			fail(w, apiError{400, err.Error()})
+			return
+		}
+		if repository.Review != nil && repository.Review.Context.ThreadHistory {
+			if err := s.validateHistorySource(preparation.Source); err != nil {
 				fail(w, apiError{400, err.Error()})
 				return
 			}
-			if err := s.validateEffective(repository); err != nil {
-				fail(w, apiError{400, err.Error()})
-				return
-			}
-			if repository.Review != nil && repository.Review.Context.ThreadHistory {
-				if err := s.validateHistorySource(preparation.Source); err != nil {
-					fail(w, apiError{400, err.Error()})
-					return
-				}
-			}
-			if repository.Review != nil {
-				preparation.RequireSameChannel = repository.Review.RequireSameChannel
-				preparation.ReuseDevelopmentThread = repository.Review.ReuseDevelopmentThread
-			}
+		}
+		if repository.Review != nil {
+			preparation.RequireSameChannel = repository.Review.RequireSameChannel
+			preparation.ReuseDevelopmentThread = repository.Review.ReuseDevelopmentThread
 		}
 		binding := reviewChannelBinding{route: route, requireSame: preparation.RequireSameChannel, reuseThread: preparation.ReuseDevelopmentThread}
 		if preparation.Source != nil {
@@ -464,12 +477,28 @@ func applyChange(work *Work, action string, change workChange, now time.Time) er
 }
 
 func sameReviewer(current, requested Assignee) bool {
-	if current.Route != nil && requested.Route != nil && requested.Route.Session == "" {
+	if current.Route != nil && requested.Route != nil {
 		want := *requested.Route
-		want.Session = current.Route.Session
+		if want.Session == "" {
+			want.Session = current.Route.Session
+		}
+		if want.Parent == "" && want.Session != "" && want.Session == current.Route.Session {
+			want.Parent = current.Route.Parent
+		}
 		requested.Route = &want
 	}
 	return sameAssignee(current, requested)
+}
+
+func allocationRoute(repository Repository, route *execution.Route) *execution.Route {
+	defaultRoute := repository.ReviewerRoute
+	if route == nil || route.Parent != "" || route.Session != "" || defaultRoute == nil ||
+		defaultRoute.Provider != route.Provider || defaultRoute.Target != route.Target || defaultRoute.Parent == "" {
+		return route
+	}
+	resolved := *route
+	resolved.Parent = defaultRoute.Parent
+	return &resolved
 }
 
 func sameAssignee(current, requested Assignee) bool {
