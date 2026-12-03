@@ -81,6 +81,8 @@ In a third terminal, check daemon health and local API access (use the same `INK
 
 Next, copy [`config.example.json`](config.example.json) (validated by [`config.schema.json`](config.schema.json)), configure `github_reader` (and optionally `github_merger`), register a repository with `ink repo add owner/repo`, and install agent workflow skills with `ink init && ink init --check`.
 
+Run `ink doctor` to check the daemon and surface reviewer route warnings for cooperative repositories. Set `INK_PROVIDER`, `INK_TARGET`, and `INK_SESSION` in agent sessions that use the pre-push hook or claim tasks without explicit route flags.
+
 ## Documentation
 
 - [Optional Web Dashboard](docs/web.md) — build and run the read-only PR and daemon dashboard.

@@ -38,15 +38,17 @@ ink work confirm-stopped 'owner/repo#42' --task TASK_ID --attempt ATTEMPT_ID \
 
 ```sh
 ink repo list --json
-ink repo add owner/repo --github-login reviewer-bot
+ink repo add owner/repo --github-login reviewer-bot \
+  --provider reviews --target review-project --parent review-channel
 ink repo update owner/repo --values '{"reviewer_login":"new-reviewer","post_approval":null}'
 ink config get reviewer_login --repo owner/repo --effective --json
 ink config unset post_approval --repo owner/repo
 ink repo remove owner/repo --json
 ```
 
-- `repo add` and `register` share flags and registration semantics. With no repository argument, they read the current checkout's remote. Pass `--remote NAME` to select another remote.
+- `repo add` and `register` share flags and registration semantics. With no repository argument, they read the current checkout's remote. Pass `--remote NAME` to select another remote. Explicit route flags require both `--provider` and `--target`. When supplying `--github-command`, include a route or configure an inherited `reviewer_route`. Human reviewers can register with just `--github-login`.
 - `repo update --values JSON` applies an atomic patch of explicit override values. Use dotted names for execution settings, such as `execution.max_attempts`. Use `config unset` to restore inheritance for a key.
+- In text mode, `register`, `repo add`, and `repo update` warn when a cooperative repository lacks a reviewer route or the route lacks placement. Set `--parent` to allocate a new session or `--session` to reuse an existing one. A policy that reuses the development thread or requires the same channel can supply placement.
 - `repo remove` deletes registration and queued push provenance, retires unstarted tasks, and keeps work history and receipts readable. A conflict provides the reason to settle before retrying. See [repository removal](configuration.md#仓库注销) for the safety conditions.
 - `config get|set|unset|list` require either `--global` or `--repo OWNER/REPO`. `get` and `list` support `--effective` and, for PR assignments, `--pr NUMBER`. `config export` returns explicit global and repository policy from a single SQLite snapshot.
 
@@ -54,7 +56,7 @@ ink repo remove owner/repo --json
 
 | Command | Operation |
 | --- | --- |
-| `ink doctor [--config FILE]` | Reports `state`, `config`, `healthz` and `self_check` under `checks`. The JSON report includes `ok`. A failed check exits nonzero after emitting the report. Config validation uses the local environment and defaults to `config.json` when present. |
+| `ink doctor [--config FILE]` | Reports `state`, `config`, `healthz`, `self_check`, and `reviewer_route` under `checks`. Reviewer route warnings leave the result healthy. A failed check sets JSON `ok` to false and exits nonzero after emitting the report. Config validation uses the local environment and defaults to `config.json` when present. |
 | `ink serve [--config FILE] [--config-only] [--poll-gate FILE]` | Runs the daemon. Config-only mode permits selected local operations while the polling gate is closed. With `--poll-gate`, polling waits until the specified file exists. With `--json`, a clean shutdown emits a stopped receipt. Daemon logs go to stderr. |
 | `ink state init` | Creates a state database in a fresh directory. |
 | `ink state backup --output FILE` | Writes a SQLite snapshot while the daemon is stopped. |
@@ -68,15 +70,15 @@ ink repo remove owner/repo --json
 
 | Command | Operation |
 | --- | --- |
-| `ink task claim --task TASK_ID` | Claims a cooperative task using the assigned identity and a durable local credential. |
+| `ink task claim --task TASK_ID [--claim-file FILE]` | Claims a cooperative task. Agent route flags `--provider`, `--target`, and `--session` must be supplied together. With no identity flags, Ink reads `INK_PROVIDER`, `INK_TARGET`, and `INK_SESSION`. For a human task, use `--github-login LOGIN` as the identity flag. `--replace-route` requires all three route flags. |
 | `ink task status --task TASK_ID` | Reads the task, delivery and verification status. |
-| `ink task submit --task TASK_ID --handoff --request-id ID` | Submits completion evidence or a blocked handoff. Use `--new-sha`, `--review-id`, `--outcome` and `--reason` as appropriate. |
-| `ink task retry --task TASK_ID` | Retries a blocked cooperative task using the original credential. |
+| `ink task submit --task TASK_ID --handoff --request-id ID [--claim-file FILE]` | Hand off with exactly one of `--new-sha SHA`, `--review-id ID --outcome APPROVED` (or `CHANGES_REQUESTED`), or `--outcome blocked --reason REASON`. |
+| `ink task retry --task TASK_ID [--claim-file FILE]` | Retries a blocked cooperative task using the original credential. |
 | `ink notification status --event EVENT_ID` | Reads the notification and current merge status. |
 | `ink notification ack --event EVENT_ID` | Claims an ACK. Only `first:true` represents a new receipt. |
-| `ink context PR_URL --sha SHA [--before CURSOR]` | Reads paginated review context when policy and the exact task snapshot permit it. |
+| `ink context --sha SHA [--before CURSOR] PR_REF` | Reads paginated review context for a PR URL or `OWNER/REPO#NUMBER` when policy and the exact task snapshot permit it. |
 | `ink workspace list --repo DIR` | Lists worktrees and daemon allocations for a local checkout. |
-| `ink workspace acquire --repo DIR --request-id ID` | Acquires a Full or Lite worktree. See `--kind`, `--ref`, `--branch` and `--task`. |
+| `ink workspace acquire --repo DIR --request-id ID` | Acquires a Full or Lite worktree. See `--kind`, `--ref`, `--branch`, and `--task`. Use `--claim-file` with `--task` to select a custom credential. |
 | `ink workspace release --id ID` | Releases a workspace after its safety checks pass. |
 | `ink workspace remove --id ID` | Removes an allocation using the existing workspace safety checks. |
 

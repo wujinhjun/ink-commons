@@ -26,7 +26,15 @@ func workCommands(options *cliOptions) *cobra.Command {
 }
 
 func workCommand(options *cliOptions, action string) *cobra.Command {
-	command := &cobra.Command{Use: action + " PR_URL|OWNER/REPO#NUMBER", Args: cobra.ExactArgs(1)}
+	short := map[string]string{
+		"list":            "List pull-request work items",
+		"show":            "Show a work item and its workflow state",
+		"link":            "Record the developer origin for a pull request",
+		"assign":          "Replace the reviewer or developer assignment",
+		"retry":           "Retry a legacy task after prior execution settles",
+		"confirm-stopped": "Record evidence that an execution attempt stopped",
+	}
+	command := &cobra.Command{Use: action + " PR_URL|OWNER/REPO#NUMBER", Short: short[action], Args: cobra.ExactArgs(1)}
 	flags := command.Flags()
 	var input struct {
 		ink.Assignee
@@ -44,7 +52,7 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 	case "link", "assign":
 		assigneeFlags(command, &input.Assignee, &route, &input.Human, action == "link")
 		if action == "assign" {
-			flags.StringVar(&input.Role, "role", "", "reviewer or developer")
+			flags.StringVar(&input.Role, "role", "", "reviewer or developer (required)")
 			_ = command.MarkFlagRequired("role")
 		}
 	case "confirm-stopped":
@@ -102,34 +110,35 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 
 func assigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route *execution.Route, human *bool, link bool) {
 	flags := cmd.Flags()
-	flags.BoolVar(human, "human", false, "assign a human without an execution route")
+	flags.BoolVar(human, "human", false, "assign a human (requires --github-login and excludes execution flags and --github-command)")
 	flags.StringVar(&assignee.GitHubLogin, "github-login", "", "assignee GitHub login")
 	flags.StringVar(&assignee.GitHubCommand, "github-command", "", "assignee GitHub CLI or App command")
-	flags.StringVar(&route.Provider, "provider", "", "execution provider")
-	flags.StringVar(&route.Target, "target", "", "execution target")
-	flags.StringVar(&route.Session, "session", "", "existing execution session")
-	if !link {
-		flags.StringVar(&route.Parent, "parent", "", "parent for new execution sessions")
+	flags.StringVar(&route.Provider, "provider", "", "execution provider (requires --target)")
+	flags.StringVar(&route.Target, "target", "", "execution target (requires --provider)")
+	flags.StringVar(&route.Session, "session", "", "existing execution session (requires --provider and --target)")
+	routeFlags := []string{"provider", "target", "session"}
+	if link {
+		cmd.MarkFlagsRequiredTogether(routeFlags...)
+		flags.Lookup("provider").Usage = "execution provider (requires --target and --session)"
+		flags.Lookup("target").Usage = "execution target (requires --provider and --session)"
+	} else {
+		flags.StringVar(&route.Parent, "parent", "", "parent for new execution sessions (requires --provider and --target)")
+		routeFlags = append(routeFlags, "parent")
+		cmd.MarkFlagsRequiredTogether("provider", "target")
+		cmd.MarkFlagsOneRequired("human", "provider", "target")
+	}
+	for _, flag := range append(routeFlags, "github-command") {
+		cmd.MarkFlagsMutuallyExclusive("human", flag)
 	}
 }
 
 func validateAssigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route execution.Route, human, link, reviewer bool) error {
 	flags := cmd.Flags()
-	provider, target, session := flags.Changed("provider"), flags.Changed("target"), flags.Changed("session")
 	assignee.GitHubLogin = strings.TrimSpace(assignee.GitHubLogin)
 	assignee.GitHubCommand = strings.TrimSpace(assignee.GitHubCommand)
-	if human {
-		if provider || target || session || flags.Changed("parent") || flags.Changed("github-command") {
-			return errors.New("--human cannot be combined with --github-command or execution route flags")
-		}
-	} else {
-		if link {
-			switch {
-			case !provider && !target && !session:
-				route = routeFromEnv(os.Getenv)
-			case !provider || !target || !session:
-				return errors.New("provide all of --provider, --target and --session together, or pass --human")
-			}
+	if !human {
+		if link && !flags.Changed("provider") {
+			route = routeFromEnv(os.Getenv)
 		}
 		if !route.Valid(!link) {
 			if link {
@@ -170,7 +179,12 @@ func repoCommands(options *cliOptions) *cobra.Command {
 }
 
 func repoCommand(options *cliOptions, action string) *cobra.Command {
-	command := &cobra.Command{Use: action + " OWNER/REPO", Args: cobra.ExactArgs(1)}
+	short := map[string]string{
+		"list":   "List registered repositories",
+		"update": "Patch repository policy overrides",
+		"remove": "Unregister a repository",
+	}
+	command := &cobra.Command{Use: action + " OWNER/REPO", Short: short[action], Args: cobra.ExactArgs(1)}
 	var values string
 	if action == "list" {
 		command.Use, command.Args = "list", cobra.NoArgs
@@ -225,6 +239,7 @@ func repoCommand(options *cliOptions, action string) *cobra.Command {
 			return printJSON(repo)
 		}
 		fmt.Printf("Updated %s.\n", name)
+		printReviewerRouteWarning(repo)
 		return nil
 	}
 	return command

@@ -36,7 +36,11 @@ exit 0
 `
 
 func hookCommand(options *cliOptions, action string) *cobra.Command {
-	command := &cobra.Command{Use: action}
+	short := map[string]string{
+		"install": "Install the Git pre-push hook",
+		"status":  "Show the Git pre-push hook status",
+	}
+	command := &cobra.Command{Use: action, Short: short[action]}
 	flags := command.Flags()
 	checkout := flags.String("checkout", ".", "Git checkout to inspect or install into")
 	repo := flags.String("repo", "", "only report status if origin pushes to OWNER/REPO")

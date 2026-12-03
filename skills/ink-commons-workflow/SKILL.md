@@ -17,7 +17,7 @@ description: Use Ink Commons (同砚 / ink common) to send a GitHub PR for revie
 
 ## 收到 task wake（reviewer 或 developer）
 
-唤醒只是通知。先执行 wake 中给出的 `ink task claim --task TASK_ID` 命令；它通常带有 `--provider` / `--target` / `--session`，也可从当前进程的 `INK_PROVIDER` / `INK_TARGET` / `INK_SESSION` 读取完整路由。不要冒充其他会话。
+唤醒只是通知。先执行 wake 中给出的 `ink task claim --task TASK_ID` 命令；它通常带有 `--provider` / `--target` / `--session`，也可从当前进程的 `INK_PROVIDER` / `INK_TARGET` / `INK_SESSION` 读取完整路由。显式路由参数必须三项齐全。人类任务使用 `--github-login ASSIGNED_LOGIN`，与显式路由互斥。不要冒充其他会话。
 
 - 只有领取成功且 `first:true` 才开始本次工作。`first:false` 或冲突时不要再次执行，必要时查询一次状态并结束回合。若首次领取响应丢失，先核对已有工作记录，不把重试当新授权。
 - 如果旧 credential 在一次已确认的 403 后没有 `rejected` 标记，使用同一 `--task` 和 `--claim-file` 加 `--replace-route` 与显式路由重试；保留 credential 供 submit，不要删除。只在确认 403 后使用。
@@ -38,6 +38,8 @@ ink task submit --task TASK_ID --handoff --request-id STABLE_ID --review-id REVI
 # 无法继续时收尾并主动报告阻塞
 ink task submit --task TASK_ID --handoff --request-id STABLE_ID --outcome blocked --reason '具体阻塞'
 ```
+
+submit 必填 `--task`、`--request-id`、`--handoff`，并选用上面一组证据。若 claim 指定了 `--claim-file`，submit 及恢复已阻塞任务的 `ink task retry --task TASK_ID` 均使用同一文件。status 只需 `--task`。
 
 同一次提交重试必须使用相同 request ID 和证据。交接后不再做本任务的代码、检查、GitHub 写入或延迟工作。可以查询一次 `ink task status --task TASK_ID` 并报告结果，随后**结束当前回合**；verification pending 由同砚继续核验，不等它变为 completed，不因旧 phase 重做代码，不立即领取后继任务串起长回合。
 

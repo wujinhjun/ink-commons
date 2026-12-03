@@ -58,7 +58,7 @@ daemon 静态配置中的 `log_level` 设置最低日志级别，默认 `info`�
 ```sh
 ink config set reviewer_login 'reviewer[bot]' --global
 ink config set reviewer_command reviewer-cli --global
-ink config set reviewer_route '{"provider":"cc-connect","target":"reviewer-project"}' --global
+ink config set reviewer_route '{"provider":"cc-connect","target":"reviewer-project","parent":"review-channel"}' --global
 ink register owner/repository
 
 ink config list --global
@@ -81,6 +81,8 @@ ink config unset post_close --repo owner/repository
 `--pr` 的 effective 视图展示当前配置与 PR 显式指派的合并结果；正在进行的任务实际使用其 `config_snapshot`，应通过工作项 / task API 查看。配置查询不触发派发。修改配置立即提交 SQLite，不用重启；下一次任务准备时重新读取，不要求等待下一轮 GitHub 同步。轮询周期仍是静态启动参数。
 
 注册只存传入的覆盖项，不展开全局默认值。对已注册仓库不带覆盖项再次 register 返回当前配置；完全相同的显式覆盖项重复注册是幂等的。冲突不会覆盖已有配置，应通过 set/unset 管理。显式值即使与当前全局值相等也会保留，直到 unset。用 `ink repo update --values JSON` 一次提交多个仓库覆盖项。
+
+新注册时显式指定 reviewer command 需要生效的 `reviewer_route`，可在注册时提供或继承全局默认值。纯人工审查可只指定登录名。对合作式仓库，`ink doctor` 会检查路由和会话位置，提示补充 `--parent` 或 `--session`。
 
 ## API 与写入一致性
 

@@ -153,6 +153,8 @@ Run `ink doctor` as the daemon service user to verify state permissions, static 
 ink doctor --config /path/to/ink/config.json --data /var/lib/ink-commons --json
 ```
 
+The `reviewer_route` check reports cooperative repositories that lack a reviewer route or placement. These warnings leave the doctor exit status healthy when its other checks pass.
+
 ### Staged Rollout (`--config-only` and `--poll-gate`)
 
 - `--config-only`: Starts the local Unix socket API for inspecting/updating runtime configuration, reassigning work items, recording `confirm-stopped`, and submitting cooperative handoffs while keeping GitHub polling and new task claims paused.
