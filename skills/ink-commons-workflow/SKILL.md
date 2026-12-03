@@ -10,7 +10,7 @@ description: Use Ink Commons (同砚 / ink common) to send a GitHub PR for revie
 ## 首次送审（尚未领取 task）
 
 1. 检查同砚是否运行、仓库是否注册、PR 是否关联当前开发会话，以及指定 reviewer 的身份和路由。优先使用现有配置；缺少必要配置时报告具体缺项，不猜测身份。`ink register` 只登记仓库，不安装 Git hook。来源可由 pre-push hook 记录，或通过本地工作项 API 的 link 补登记。
-2. 完成用户授权的开发、检查与推送，创建 PR，按配置使用 `ink review --github-login LOGIN --github-command COMMAND --target PROJECT PR_URL` 指定 reviewer，并在准备好后标记 Ready for review。可用本地 socket 的 `GET /v1/work/{owner}/{repo}/{number}` 做一次状态查询，确认已关联且等待审查；accepted 不代表 Agent 已接单。
+2. 完成用户授权的开发、检查与推送，创建 PR，按配置使用 `ink review --github-login LOGIN --github-command COMMAND --provider PROVIDER --target PROJECT PR_URL` 指定 reviewer，并在准备好后标记 Ready for review。可用本地 socket 的 `GET /v1/work/{owner}/{repo}/{number}` 做一次状态查询，确认已关联且等待审查；accepted 不代表 Agent 已接单。
 3. 报告 PR、当前 SHA 和送审状态，**结束当前回合**。首次送审没有领取凭据，不伪造 task submit。不用 sleep、watch、循环查询或长时间工具等待 review / CI，也不在原回合自行读取 review 后继续返工。同砚负责后续唤醒；一次查询暂未同步时报告待同步并交回控制。
 
 `ink` 不在 PATH 时使用已有安装位置的可执行文件。不要为等待结果另起后台轮询进程。
