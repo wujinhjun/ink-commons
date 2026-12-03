@@ -3,16 +3,13 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -26,7 +23,7 @@ func register(options *cliOptions) *cobra.Command {
 	taskMode := flags.String("task-mode", "", "legacy or cooperative task handoff")
 	remote := flags.String("remote", "origin", "Git remote to detect when OWNER/REPO is omitted")
 	login := flags.String("github-login", "", "reviewer login (default: central global configuration)")
-	githubCommand := flags.String("github-command", "", "reviewer GitHub CLI/App command")
+	githubCommand := flags.String("github-command", "", "reviewer GitHub CLI/App command (requires an effective reviewer route)")
 	provider := flags.String("provider", "", "review execution provider")
 	target := flags.String("target", "", "review execution target")
 	parent := flags.String("parent", "", "parent for new reviewer sessions")
@@ -41,9 +38,11 @@ func register(options *cliOptions) *cobra.Command {
 	sameChannel := flags.Bool("require-same-channel", false, "require reviews to stay in the development channel")
 	threadHistory := flags.Bool("thread-history", false, "allow reviewer access to original development thread messages")
 
-	command.RunE = func(_ *cobra.Command, args []string) error {
-		if len(args) > 1 {
-			return errors.New("usage: ink register [flags] [OWNER/REPO]")
+	command.Args = cobra.MaximumNArgs(1)
+	command.RunE = func(cmd *cobra.Command, args []string) error {
+		hasRoute := flags.Changed("provider") || flags.Changed("target") || flags.Changed("parent") || flags.Changed("session")
+		if hasRoute && (strings.TrimSpace(*provider) == "" || strings.TrimSpace(*target) == "") {
+			return errors.New("--provider and --target are required for an execution route")
 		}
 		name := ""
 		if len(args) == 1 {
@@ -75,10 +74,7 @@ func register(options *cliOptions) *cobra.Command {
 		if err := repo.AutoMerge.Validate(); err != nil {
 			return err
 		}
-		if *provider != "" || *target != "" || *parent != "" || *session != "" {
-			if strings.TrimSpace(*provider) == "" || strings.TrimSpace(*target) == "" {
-				return errors.New("--provider and --target are required for an execution route")
-			}
+		if hasRoute {
 			repo.ReviewerRoute = &execution.Route{Provider: *provider, Target: *target, Parent: *parent, Session: *session}
 		}
 		if *hook != "" {
@@ -99,34 +95,15 @@ func register(options *cliOptions) *cobra.Command {
 		if *login == "" {
 			delete(explicit, "reviewer_login")
 		}
-		payload, err := json.Marshal(explicit)
-		if err != nil {
+		var effective ink.Repository
+		if err := options.request(cmd.Context(), http.MethodPost, "/v1/repositories", explicit, &effective); err != nil {
 			return err
-		}
-		dir, err := options.directory()
-		if err != nil {
-			return err
-		}
-		res, err := localClient(dir, 25*time.Second).Post("http://ink/v1/repositories", "application/json", bytes.NewReader(payload))
-		if err != nil {
-			return errors.New("daemon unavailable")
-		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
-			var problem struct {
-				Error string `json:"error"`
-			}
-			_ = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&problem)
-			return daemonProblem(res.StatusCode, problem.Error)
 		}
 		if options.json {
-			var repo ink.Repository
-			if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&repo); err != nil {
-				return errors.New("invalid repository response")
-			}
-			return printJSON(repo)
+			return printJSON(effective)
 		}
 		fmt.Fprintf(os.Stdout, "Registered %s; polling starts on the next daemon cycle.\n", name)
+		printReviewerRouteWarning(effective)
 		return nil
 	}
 	return command

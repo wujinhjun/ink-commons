@@ -37,10 +37,12 @@ func TestContextCLIUsesPrivateDaemonAndBoundSHA(t *testing.T) {
 	})}
 	go server.Serve(ln)
 	defer server.Close()
-	if err := run([]string{"context", "--sha", sha, "--before", "1000", "https://github.com/acme/project/pull/42"}); err != nil {
-		t.Fatal(err)
+	for _, reference := range []string{"https://github.com/acme/project/pull/42", "acme/project#42"} {
+		if err := run([]string{"context", "--sha", sha, "--before", "1000", reference}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if calls != 1 {
+	if calls != 2 {
 		t.Fatal("CLI did not read daemon")
 	}
 	if err := run([]string{"context", "https://github.com/acme/project/pull/42"}); err == nil {
@@ -90,6 +92,7 @@ func TestRegisterExplicitFeatureFlags(t *testing.T) {
 		}
 		received <- v
 		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(v)
 	})}
 	go server.Serve(ln)
 	defer server.Close()

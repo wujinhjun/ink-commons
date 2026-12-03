@@ -33,29 +33,78 @@ type taskCredential struct {
 }
 
 func taskCommand(options *cliOptions, action string) *cobra.Command {
-	command := &cobra.Command{Use: action}
+	short := map[string]string{
+		"status": "Show task and verification status",
+		"retry":  "Retry a blocked task with its original credential",
+		"claim":  "Claim a task as its assigned agent or human",
+		"submit": "Hand off a task with result evidence or a blocker",
+	}
+	command := &cobra.Command{Use: action, Short: short[action], Args: cobra.NoArgs}
 	flags := command.Flags()
-	taskID := flags.String("task", "", "task ID from the wake or work API")
-	claimFile := flags.String("claim-file", "", "private credential file (default: state directory/claims/TASK.json)")
-	login := flags.String("github-login", "", "assigned human login when the task has no agent route")
-	requestID := flags.String("request-id", "", "stable idempotency key for this submission")
-	handoff := flags.Bool("handoff", false, "confirm all task tools/writes have finished and relinquish this task")
-	newSHA := flags.String("new-sha", "", "pushed developer result SHA")
-	reviewID := flags.Int64("review-id", 0, "formal GitHub review ID")
-	outcome := flags.String("outcome", "", "APPROVED, CHANGES_REQUESTED or blocked")
-	reason := flags.String("reason", "", "reason for a blocked handoff")
-	routeProvider := flags.String("provider", "", "explicit executor provider for the assigned task route")
-	routeTarget := flags.String("target", "", "explicit executor target/project for the assigned task route")
-	routeSession := flags.String("session", "", "explicit executor session for the assigned task route")
-	replaceRoute := flags.Bool("replace-route", false, "replace a saved route after a confirmed rejected claim; requires --provider/--target/--session")
+	taskID := flags.String("task", "", "task ID from the wake or work API (required)")
+	_ = command.MarkFlagRequired("task")
 
-	command.RunE = func(_ *cobra.Command, args []string) error {
-		if _, err := uuid.Parse(*taskID); err != nil || len(args) != 0 {
-			return errors.New("--task must be a task UUID, with no positional arguments")
+	var claimFile, login string
+	var route execution.Route
+	var replaceRoute bool
+	var submission ink.HandoffSubmission
+	if action != "status" {
+		flags.StringVar(&claimFile, "claim-file", "", "private credential file (default: state directory/claims/TASK.json)")
+	}
+	switch action {
+	case "claim":
+		flags.StringVar(&login, "github-login", "", "assigned human login (exclusive with explicit route flags)")
+		flags.StringVar(&route.Provider, "provider", "", "assigned execution provider (requires --target and --session)")
+		flags.StringVar(&route.Target, "target", "", "assigned execution target (requires --provider and --session)")
+		flags.StringVar(&route.Session, "session", "", "assigned execution session (requires --provider and --target)")
+		flags.BoolVar(&replaceRoute, "replace-route", false, "replace a saved route after a confirmed rejected claim (requires --provider, --target and --session)")
+		command.MarkFlagsRequiredTogether("provider", "target", "session")
+		for _, name := range []string{"provider", "target", "session", "replace-route"} {
+			command.MarkFlagsMutuallyExclusive("github-login", name)
 		}
-		explicitRoute, err := explicitTaskRoute(*routeProvider, *routeTarget, *routeSession)
-		if err != nil {
-			return err
+	case "submit":
+		flags.StringVar(&submission.RequestID, "request-id", "", "stable idempotency key for this submission (required)")
+		flags.BoolVar(&submission.Handoff, "handoff", false, "confirm all task tools and writes have finished (required)")
+		flags.StringVar(&submission.NewSHA, "new-sha", "", "pushed developer result SHA (exclusive with reviewer or blocked evidence)")
+		flags.Int64Var(&submission.ReviewID, "review-id", 0, "formal GitHub review ID (requires --outcome APPROVED or CHANGES_REQUESTED)")
+		flags.StringVar(&submission.Outcome, "outcome", "", "APPROVED or CHANGES_REQUESTED with --review-id, or blocked with --reason")
+		flags.StringVar(&submission.Reason, "reason", "", "reason (required with --outcome blocked)")
+		_ = command.MarkFlagRequired("request-id")
+		_ = command.MarkFlagRequired("handoff")
+		for _, name := range []string{"review-id", "outcome", "reason"} {
+			command.MarkFlagsMutuallyExclusive("new-sha", name)
+		}
+		command.MarkFlagsMutuallyExclusive("review-id", "reason")
+		command.MarkFlagsOneRequired("new-sha", "review-id", "outcome")
+	}
+
+	command.RunE = func(_ *cobra.Command, _ []string) error {
+		if _, err := uuid.Parse(*taskID); err != nil {
+			return errors.New("--task must be a task UUID")
+		}
+		var claimRoute execution.Route
+		switch action {
+		case "claim":
+			login = strings.TrimSpace(login)
+			switch {
+			case flags.Changed("github-login"):
+				if login == "" {
+					return errors.New("--github-login must name the assigned human")
+				}
+			case flags.Changed("provider"):
+				if !route.Valid(false) {
+					return errors.New("--provider, --target and --session must all be nonempty")
+				}
+				claimRoute = route
+			case flags.Changed("replace-route"):
+				return errors.New("--replace-route requires --provider, --target and --session")
+			default:
+				claimRoute = routeFromEnv(os.Getenv)
+			}
+		case "submit":
+			if err := validateTaskSubmission(flags.Changed("new-sha"), flags.Changed("review-id"), submission); err != nil {
+				return err
+			}
 		}
 		dir, err := options.directory()
 		if err != nil {
@@ -68,7 +117,7 @@ func taskCommand(options *cliOptions, action string) *cobra.Command {
 		claimToken := ""
 		claimAttemptID := ""
 		if action != "status" {
-			file := *claimFile
+			file := claimFile
 			if file == "" {
 				folder := filepath.Join(dir, "claims")
 				if err := os.MkdirAll(folder, 0700); err != nil {
@@ -88,14 +137,10 @@ func taskCommand(options *cliOptions, action string) *cobra.Command {
 			credentialPath = file
 			credential, err := readTaskCredential(file)
 			if errors.Is(err, os.ErrNotExist) && action == "claim" {
-				route := routeFromEnv(os.Getenv)
-				if explicitRoute != nil {
-					route = *explicitRoute
-				}
-				credential = taskCredential{TaskID: *taskID, Login: *login}
-				if route.Valid(false) {
-					credential.Route = &route
-				} else if *login == "" {
+				credential = taskCredential{TaskID: *taskID, Login: login}
+				if claimRoute.Valid(false) {
+					credential.Route = &claimRoute
+				} else if login == "" {
 					return errors.New("claim requires the assigned agent route environment or --github-login for a human task")
 				}
 				token := make([]byte, 32)
@@ -122,34 +167,24 @@ func taskCommand(options *cliOptions, action string) *cobra.Command {
 				return errors.New("claim file does not belong to this task")
 			}
 			if action == "claim" {
-				current := routeFromEnv(os.Getenv)
-				if explicitRoute != nil {
-					current = *explicitRoute
-				}
 				switch {
-				case *replaceRoute:
-					if explicitRoute == nil {
-						return errors.New("--replace-route requires --provider, --target and --session")
-					}
-					credential.Route = explicitRoute
+				case replaceRoute:
+					credential.Route = &claimRoute
 					credential.Login = ""
 					credential.Rejected = false
 				case credential.Rejected:
 					switch {
-					case explicitRoute != nil:
-						credential.Route = explicitRoute
+					case claimRoute.Valid(false):
+						credential.Route = &claimRoute
 						credential.Login = ""
-					case current.Valid(false):
-						credential.Route = &current
-						credential.Login = ""
-					case *login != "":
+					case login != "":
 						credential.Route = nil
-						credential.Login = *login
+						credential.Login = login
 					default:
 						return errors.New("previous claim was rejected; supply the assigned route with --provider/--target/--session or --github-login")
 					}
 					credential.Rejected = false
-				case credential.Route != nil && (current.Provider != credential.Route.Provider || current.Target != credential.Route.Target || current.Session != credential.Route.Session):
+				case credential.Route != nil && (claimRoute.Provider != credential.Route.Provider || claimRoute.Target != credential.Route.Target || claimRoute.Session != credential.Route.Session):
 					return errors.New("claim file belongs to another agent route; after a confirmed 403 retry with --replace-route and the assigned route")
 				}
 				attemptID, err := newAttemptID()
@@ -170,7 +205,7 @@ func taskCommand(options *cliOptions, action string) *cobra.Command {
 				Submission *ink.HandoffSubmission `json:"submission,omitempty"`
 			}{Token: credential.Token, Route: credential.Route, Login: credential.Login}
 			if action == "submit" {
-				input.Submission = &ink.HandoffSubmission{RequestID: *requestID, Handoff: *handoff, NewSHA: *newSHA, ReviewID: *reviewID, Outcome: *outcome, Reason: *reason}
+				input.Submission = &submission
 			}
 			data, err := json.Marshal(input)
 			if err != nil {
@@ -224,20 +259,35 @@ func taskCommand(options *cliOptions, action string) *cobra.Command {
 	return command
 }
 
-// explicitTaskRoute lets runtimes that do not inject INK_PROVIDER/INK_TARGET/INK_SESSION
-// bind a claim to the route carried by the wake prompt.
-func explicitTaskRoute(provider, target, session string) (*execution.Route, error) {
-	if strings.TrimSpace(provider) == "" && strings.TrimSpace(target) == "" && strings.TrimSpace(session) == "" {
-		return nil, nil
+func validateTaskSubmission(newSHA, reviewID bool, submission ink.HandoffSubmission) error {
+	if strings.TrimSpace(submission.RequestID) == "" || len(submission.RequestID) > 200 {
+		return errors.New("--request-id must be nonempty and at most 200 bytes")
 	}
-	if strings.TrimSpace(provider) == "" || strings.TrimSpace(target) == "" || strings.TrimSpace(session) == "" {
-		return nil, errors.New("--provider, --target and --session must be provided together")
+	if !submission.Handoff {
+		return errors.New("--handoff must be true after all task work has stopped")
 	}
-	route := execution.Route{Provider: provider, Target: target, Session: session}
-	if !route.Valid(false) {
-		return nil, errors.New("explicit task route is invalid")
+	if newSHA {
+		if !gitSHA.MatchString(submission.NewSHA) || strings.Trim(submission.NewSHA, "0") == "" {
+			return errors.New("--new-sha must be a valid pushed commit SHA")
+		}
+		return nil
 	}
-	return &route, nil
+	switch submission.Outcome {
+	case "blocked":
+		if reviewID {
+			return errors.New("--review-id cannot be used with --outcome blocked")
+		}
+		if strings.TrimSpace(submission.Reason) == "" {
+			return errors.New("--outcome blocked requires --reason")
+		}
+	case "APPROVED", "CHANGES_REQUESTED":
+		if submission.ReviewID <= 0 {
+			return errors.New("--outcome APPROVED or CHANGES_REQUESTED requires a positive --review-id")
+		}
+	default:
+		return errors.New("use --review-id with --outcome APPROVED or CHANGES_REQUESTED, or use --outcome blocked with --reason")
+	}
+	return nil
 }
 
 func markTaskCredentialRejected(path, taskID, token, attemptID string) error {

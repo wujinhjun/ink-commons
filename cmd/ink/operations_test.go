@@ -57,8 +57,18 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
-		case "GET /v1/work", "GET /v1/repositories":
+		case "GET /v1/work":
 			io.WriteString(w, "[]")
+		case "GET /v1/repositories":
+			io.WriteString(w, `[
+				{"repo":"acme/human","task_mode":"cooperative"},
+				{"repo":"acme/unplaced","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review"}},
+				{"repo":"acme/legacy","task_mode":"legacy"},
+				{"repo":"acme/thread","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review"},"review":{"reuse_development_thread":true}},
+				{"repo":"acme/channel","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review"},"review":{"require_same_channel":true}},
+				{"repo":"acme/parent","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review","parent":"channel"}},
+				{"repo":"acme/session","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review","session":"thread"}}
+			]`)
 		case "GET /healthz":
 			io.WriteString(w, `{"status":"ok","revision":"test","gate":"open"}`)
 		case "GET /v1/self-check":
@@ -111,14 +121,21 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 	go func() {
 		expected <- struct{ method, path, key string }{"GET", "/healthz", ""}
 		expected <- struct{ method, path, key string }{"GET", "/v1/self-check", ""}
+		expected <- struct{ method, path, key string }{"GET", "/v1/repositories", ""}
 	}()
 	result := captureOperationsOutput(t, []string{"doctor", "--data", dir, "--json"})
 	var doctor struct {
 		OK     bool
 		Checks []doctorCheck
 	}
-	if err := json.Unmarshal(result, &doctor); err != nil || !doctor.OK || len(doctor.Checks) != 4 {
+	if err := json.Unmarshal(result, &doctor); err != nil || !doctor.OK || len(doctor.Checks) != 6 {
 		t.Fatalf("unexpected doctor report: %s", result)
+	}
+	for i, want := range []string{"acme/human: cooperative repository has no reviewer_route", "acme/unplaced: cooperative reviewer_route has neither session nor parent"} {
+		check := doctor.Checks[4+i]
+		if check.Name != "reviewer_route" || check.Status != "warning" || !strings.Contains(check.Message, want) || !strings.Contains(check.Message, "--parent") {
+			t.Errorf("unexpected route check: %+v", check)
+		}
 	}
 }
 
@@ -138,7 +155,14 @@ func TestAssigneeCommandsRejectInvalidFlagsBeforeRequest(t *testing.T) {
 				continue
 			}
 			args := append(append([]string{}, command...), "--human", "--github-login=person", "--"+flag+"=")
-			if err := run(args); err == nil || !strings.Contains(err.Error(), "--human cannot be combined") {
+			if flag == "provider" || flag == "target" || flag == "session" {
+				for _, routeFlag := range []string{"provider", "target", "session"} {
+					if routeFlag != flag {
+						args = append(args, "--"+routeFlag+"=route")
+					}
+				}
+			}
+			if err := run(args); err == nil || !strings.Contains(err.Error(), "none of the others can be") || !strings.Contains(err.Error(), "human") {
 				t.Errorf("%v: %v", args, err)
 			}
 		}
@@ -152,13 +176,13 @@ func TestAssigneeCommandsRejectInvalidFlagsBeforeRequest(t *testing.T) {
 		want string
 	}{
 		{[]string{"work", "link", ref, "--parent", "channel"}, "invalid flags"},
-		{[]string{"work", "link", ref, "--provider", "provider", "--target", "target"}, "provide all of --provider, --target and --session"},
-		{[]string{"work", "link", ref, "--session="}, "provide all of --provider, --target and --session"},
+		{[]string{"work", "link", ref, "--provider", "provider", "--target", "target"}, "group [provider target session]"},
+		{[]string{"work", "link", ref, "--session="}, "group [provider target session]"},
 		{[]string{"work", "link", ref, "--provider", "provider", "--target", "target", "--session="}, "or pass --human"},
-		{[]string{"work", "assign", ref, "--role", "developer", "--github-login", "person"}, "--provider and --target are required"},
-		{[]string{"work", "assign", ref, "--role", "reviewer", "--target", "review", "--github-login", "reviewer"}, "--provider and --target are required"},
-		{[]string{"review", ref, "--github-login", "reviewer", "--github-command", "review-cli"}, "--provider and --target are required"},
-		{[]string{"review", ref, "--provider", "provider", "--target", "review"}, "--github-login is required"},
+		{[]string{"work", "assign", ref, "--role", "developer", "--github-login", "person"}, "group [human provider target]"},
+		{[]string{"work", "assign", ref, "--role", "reviewer", "--target", "review", "--github-login", "reviewer"}, "group [provider target]"},
+		{[]string{"review", ref, "--github-login", "reviewer", "--github-command", "review-cli"}, "group [human provider target]"},
+		{[]string{"review", ref, "--provider", "provider", "--target", "review"}, `required flag(s) "github-login"`},
 	} {
 		if err := run(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: %v, want %q", tc.args, err, tc.want)
@@ -172,15 +196,20 @@ func TestAssigneeCommandsRejectInvalidFlagsBeforeRequest(t *testing.T) {
 
 func captureOperationsOutput(t *testing.T, args []string) []byte {
 	t.Helper()
-	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	return captureCLIStream(t, &os.Stdout, args)
+}
+
+func captureCLIStream(t *testing.T, stream **os.File, args []string) []byte {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "output")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer out.Close()
-	original := os.Stdout
-	os.Stdout = out
+	original := *stream
+	*stream = out
+	defer func() { *stream = original }()
 	err = run(args)
-	os.Stdout = original
 	if err != nil {
 		t.Fatalf("%v: %v", args, err)
 	}

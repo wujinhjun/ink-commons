@@ -18,13 +18,19 @@ import (
 )
 
 func notificationCommand(options *cliOptions, action string) *cobra.Command {
-	command := &cobra.Command{Use: action}
+	short := map[string]string{
+		"ack":    "Acknowledge a notification",
+		"status": "Show notification and merge status",
+	}
+	command := &cobra.Command{Use: action, Short: short[action], Args: cobra.NoArgs}
 	flags := command.Flags()
-	event := flags.String("event", "", "event identifier from the notification")
+	event := flags.String("event", "", "event identifier from the notification (required)")
 
-	command.RunE = func(_ *cobra.Command, args []string) error {
-		if *event == "" || len(args) != 0 {
-			return errors.New("usage: ink notification ack|status --event EVENT_ID")
+	_ = command.MarkFlagRequired("event")
+
+	command.RunE = func(_ *cobra.Command, _ []string) error {
+		if *event == "" {
+			return errors.New("--event must be nonempty")
 		}
 		dir, err := options.directory()
 		if err != nil {

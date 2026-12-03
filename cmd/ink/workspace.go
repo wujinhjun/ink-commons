@@ -24,7 +24,13 @@ import (
 )
 
 func workspaceCommand(options *cliOptions, action string) *cobra.Command {
-	command := &cobra.Command{Use: action}
+	short := map[string]string{
+		"list":    "List worktrees and managed allocations",
+		"acquire": "Acquire a managed worktree",
+		"release": "Release a managed allocation",
+		"remove":  "Remove a managed workspace",
+	}
+	command := &cobra.Command{Use: action, Short: short[action], Args: cobra.NoArgs}
 	flags := command.Flags()
 	repo, kind, ref, branch, request, id, task, claimFile := ".", "auto", "", "", "", "", "", ""
 	switch action {
@@ -35,17 +41,16 @@ func workspaceCommand(options *cliOptions, action string) *cobra.Command {
 		flags.StringVar(&kind, "kind", kind, "auto, full, or lite")
 		flags.StringVar(&ref, "ref", ref, "local starting commit (defaults to branch or HEAD)")
 		flags.StringVar(&branch, "branch", branch, "existing or new branch (omit for detached HEAD)")
-		flags.StringVar(&request, "request-id", request, "stable ID for this allocation request")
+		flags.StringVar(&request, "request-id", request, "stable ID for this allocation request (required)")
+		_ = command.MarkFlagRequired("request-id")
 		flags.StringVar(&task, "task", task, "associate a currently claimed task (optional)")
 		flags.StringVar(&claimFile, "claim-file", claimFile, "private task claim file (optional)")
 	default:
-		flags.StringVar(&id, "id", id, "workspace allocation ID")
+		flags.StringVar(&id, "id", id, "workspace allocation ID (required)")
+		_ = command.MarkFlagRequired("id")
 	}
 
-	command.RunE = func(_ *cobra.Command, args []string) error {
-		if len(args) != 0 {
-			return errors.New("unexpected workspace arguments")
-		}
+	command.RunE = func(_ *cobra.Command, _ []string) error {
 		repo, err := filepath.Abs(repo)
 		if err != nil {
 			return err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/wujinhjun/ink-commons/internal/ink"
@@ -68,6 +69,24 @@ func doctorCommand(options *cliOptions) *cobra.Command {
 			err = errors.New("unexpected self-check response")
 		}
 		record(doctorCheck{Name: "self_check", Status: "ok"}, err)
+
+		var repos []ink.Repository
+		err = options.request(cmd.Context(), http.MethodGet, "/v1/repositories", nil, &repos)
+		switch {
+		case err != nil:
+			record(doctorCheck{Name: "reviewer_route", Status: "warning", Message: "could not check registered repository routes: " + cliDiagnostic(err)}, nil)
+		default:
+			hasWarning := false
+			for _, repo := range repos {
+				if message := reviewerRouteWarning(repo); message != "" {
+					hasWarning = true
+					record(doctorCheck{Name: "reviewer_route", Status: "warning", Message: repo.Repo + ": " + message}, nil)
+				}
+			}
+			if !hasWarning {
+				record(doctorCheck{Name: "reviewer_route", Status: "ok"}, nil)
+			}
+		}
 		if options.json {
 			if err := printJSON(summary); err != nil {
 				return err
@@ -90,4 +109,25 @@ func doctorCommand(options *cliOptions) *cobra.Command {
 		return nil
 	}
 	return command
+}
+
+func reviewerRouteWarning(repo ink.Repository) string {
+	if repo.TaskMode != "cooperative" {
+		return ""
+	}
+	route := repo.ReviewerRoute
+	if route == nil {
+		return "cooperative repository has no reviewer_route; configure --provider and --target with --parent or --session for automated reviews, or assign a human reviewer"
+	}
+	if strings.TrimSpace(route.Session) == "" && strings.TrimSpace(route.Parent) == "" &&
+		(repo.Review == nil || (!repo.Review.ReuseDevelopmentThread && !repo.Review.RequireSameChannel)) {
+		return "cooperative reviewer_route has neither session nor parent; configure --parent for new reviewer sessions or --session to reuse an existing reviewer session"
+	}
+	return ""
+}
+
+func printReviewerRouteWarning(repo ink.Repository) {
+	if message := reviewerRouteWarning(repo); message != "" {
+		fmt.Fprintf(os.Stderr, "ink: warning: %s: %s\n", repo.Repo, message)
+	}
 }

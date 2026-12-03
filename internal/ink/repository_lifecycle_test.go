@@ -183,9 +183,9 @@ func TestRepositoryMutationChecksMergeIdentityWhenReviewerCommandChanges(t *test
 	s, _ := centralConfigService(t, Config{
 		RepositoryDefaults: Repository{ReviewerLogin: "reviewer"},
 		GitHubMerger:       &GitHubCredential{Helper: &GitHubHelperCredential{Command: merger, Identity: "merger"}},
-	}, nil)
+	}, map[string]execution.Executor{"test": &testExecutor{}})
 	registerConfigAPI(t, s, `{"repo":"acme/project","auto_merge":{"enabled":true}}`, 201)
-	registerConfigAPI(t, s, `{"repo":"acme/override","reviewer_command":"independent","auto_merge":{"enabled":true}}`, 201)
+	registerConfigAPI(t, s, `{"repo":"acme/override","reviewer_command":"independent","reviewer_route":{"provider":"test","target":"review","session":"existing"},"auto_merge":{"enabled":true}}`, 201)
 	cfg, err := s.store.effectiveConfig("acme/project")
 	if err != nil {
 		t.Fatal(err)
@@ -237,4 +237,53 @@ func TestRemoveRepositoryRejectsUnknownStandaloneWorkspace(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRegistrationRequiresEffectiveRouteForExplicitReviewerCommand(t *testing.T) {
+	providers := map[string]execution.Executor{"test": &wakeExecutor{}}
+	s, _ := centralConfigService(t, Config{RepositoryDefaults: Repository{TaskMode: "cooperative"}}, providers)
+	repos := "/v1/repositories"
+	out := lifecycleRequest(t, s, "POST", repos, `{"repo":"acme/bot","reviewer_login":"bot","reviewer_command":"bot-cli"}`, 400)
+	if !strings.Contains(out.Body.String(), "--github-command") || !strings.Contains(out.Body.String(), "reviewer_route") {
+		t.Fatalf("unclear registration diagnostic: %s", out.Body)
+	}
+	lifecycleRequest(t, s, "PATCH", repos+"/acme/bot", `{"reviewer_login":"updated"}`, 404)
+	registerConfigAPI(t, s, `{"repo":"acme/human","reviewer_login":"human"}`, 201)
+	registerConfigAPI(t, s, `{"repo":"acme/explicit","reviewer_login":"bot","reviewer_command":"bot-cli","reviewer_route":{"provider":"test","target":"review"}}`, 201)
+
+	configAPI(t, s, "POST", "", "reviewer_route", `{"provider":"test","target":"default","session":"existing"}`, 200)
+	out = lifecycleRequest(t, s, "POST", repos, `{"repo":"acme/bot","reviewer_login":"bot","reviewer_command":"bot-cli"}`, 201)
+	var effective Repository
+	if err := json.Unmarshal(out.Body.Bytes(), &effective); err != nil || effective.ReviewerRoute == nil || effective.ReviewerRoute.Target != "default" {
+		t.Fatalf("registration did not use inherited route: %s", out.Body)
+	}
+}
+
+func TestRepositoryReadsKeepHistoricalCooperativeRoutingPolicies(t *testing.T) {
+	providers := map[string]execution.Executor{"test": &wakeExecutor{}}
+	cfg := Config{RepositoryDefaults: Repository{TaskMode: "cooperative"}, Repositories: []Repository{
+		{Repo: "acme/route-missing", TaskMode: "cooperative", ReviewerLogin: "reviewer", ReviewerCommand: "old-cli"},
+		{Repo: "acme/placement-missing", TaskMode: "cooperative", ReviewerLogin: "reviewer", ReviewerRoute: &execution.Route{Provider: "test", Target: "review"}},
+	}}
+	s, path := centralConfigService(t, cfg, providers)
+	s.Close()
+
+	// Read the persisted records on restart without seeding from the static list.
+	cfg.Repositories = nil
+	restarted, err := NewService(cfg, path, providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	out := lifecycleRequest(t, restarted, "GET", "/v1/repositories", "", 200)
+	var repos []Repository
+	if err := json.Unmarshal(out.Body.Bytes(), &repos); err != nil || len(repos) != 2 {
+		t.Fatalf("historical cooperative repositories were lost: %s", out.Body)
+	}
+	unplaced, missing := repos[0], repos[1]
+	if unplaced.ReviewerRoute == nil || unplaced.ReviewerRoute.Parent != "" || unplaced.ReviewerRoute.Session != "" ||
+		missing.ReviewerRoute != nil || missing.ReviewerCommand != "old-cli" || missing.TaskMode != "cooperative" {
+		t.Fatalf("historical routes changed: %s", out.Body)
+	}
+	lifecycleRequest(t, restarted, "PATCH", "/v1/repositories/acme/route-missing", `{"human_developer":"developer"}`, 200)
 }

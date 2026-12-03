@@ -7,8 +7,10 @@
 用 `ink config set task_mode cooperative --repo owner/repository` 设置中心仓库策略，或注册时使用：
 
 ```sh
-ink register --task-mode cooperative --github-login REVIEWER --provider PROVIDER --target REVIEW_PROJECT owner/repository
+ink register --task-mode cooperative --github-login REVIEWER --provider PROVIDER --target REVIEW_PROJECT --parent REVIEW_CHANNEL owner/repository
 ```
+
+注册时指定 `--github-command` 需提供或继承 reviewer route。自动分配通常需要 `--parent`，也可绑定 `--session`。启用复用开发线程或要求同频道的策略也可提供位置。`ink doctor` 会提示缺少路由或位置的合作式仓库。
 
 也可用 `ink config set task_mode cooperative --global` 设置动态继承的全局默认值。显式 `legacy` 覆盖全局值，unset 恢复继承。运行期改配无需重启；旧 JSON 仅用于首次迁移，详见 [中心化配置](configuration.md)。
 
@@ -57,15 +59,15 @@ ink review --github-login LOGIN --provider PROVIDER --target PROJECT \
 ink task claim --task TASK_UUID
 ```
 
-wake 会给出带路由的完整命令，例如 `--provider cc-connect --target PROJECT --session discord:THREAD`。ACP 等未注入 `CC_PROJECT` / `CC_SESSION_KEY` 的运行时直接使用这些参数；显式路由必须三项齐全，claim 成功后保存到私有 credential，后续 submit 无需重复。也可通过 `INK_PROVIDER` / `INK_TARGET` / `INK_SESSION` 提供当前会话路由。没有执行路由的人类任务使用 `--github-login ASSIGNED_LOGIN`。
+wake 会给出带路由的完整命令，例如 `--provider cc-connect --target PROJECT --session discord:THREAD`。显式路由必须三项齐全。省略身份参数时，Ink 从 `INK_PROVIDER` / `INK_TARGET` / `INK_SESSION` 读取当前会话路由。人类任务使用 `--github-login ASSIGNED_LOGIN`，与显式路由参数互斥。claim 将身份保存到私有 credential，后续 submit 和 retry 直接复用。
 
 如果旧版 CLI 在一次已确认的 HTTP 403 后留下了 credential（旧文件没有 `rejected` 或 `attempt_id`），不要删除文件。用同一个 `--task` 和同一个 `--claim-file` 重新 claim，并加 `--replace-route --provider ... --target ... --session ...`；CLI 保留原 token、替换路由，后续 submit 继续使用这个文件。只在确认收到 403 后使用；网络结果不明时保留原 credential 并原样重试，不能删除或重建。
 
-CLI 在发送请求前，先生成私有随机 credential，保存到状态目录 `claims/TASK_UUID.json`（文件 `0600`，目录 `0700`）；daemon 只保存其哈希。可用 `--claim-file /private/path/credential.json` 指定另一个私有文件。不要把这些文件提交到 Git、打印或放入唤醒消息；更换状态目录时应保留仍有未决任务的 credential。
+CLI 在发送请求前，先生成私有随机 credential，保存到状态目录 `claims/TASK_UUID.json`（文件 `0600`，目录 `0700`）；daemon 只保存其哈希。claim、submit 和 retry 可用 `--claim-file /private/path/credential.json` 指定同一个自定义私有文件。status 只接受 `--task`。不要把这些文件提交到 Git、打印或放入唤醒消息；更换状态目录时应保留仍有未决任务的 credential。
 
 响应包含任务、`delivery`、`first` 和 `eligible`。cooperative 任务的 GitHub 登录名/命令始终来自领取任务时保存的负责人快照，改派不会改写旧领取者的指令。**只有领取成功且 `first:true` 才开始执行。** `first:false` 表示这个 credential 已领取过，或任务已交接：不要因重复唤醒再次执行。其他 credential 争抢返回 409。首次领取响应丢失时，相同文件重试会返回 `first:false`；先核对当前 owner/工作记录，由原领取者恢复，不能将其视作一份新授权。
 
-领取后读取 `delivery` 中的精确 SHA、角色、review URL、指定 GitHub 身份和命令。reviewer 若启用了 thread history，还需使用返回的 SHA / context cutoff 调用 `ink context` 读取原开发会话。
+领取后读取 `delivery` 中的精确 SHA、角色、review URL、指定 GitHub 身份和命令。reviewer 若启用了 thread history，还需使用返回的 SHA / context cutoff 调用 `ink context --sha HEAD_SHA --before CUTOFF PR_URL` 读取原开发会话，PR 也可用 `OWNER/REPO#NUMBER` 指定。
 
 开发者修改、检查、推送之后，等待本任务所有工具与写操作收尾，再提交交接：
 
@@ -80,6 +82,8 @@ ink task submit --task TASK_UUID --handoff --request-id review-result-1 \
   --review-id REVIEW_ID --outcome CHANGES_REQUESTED
 # 通过时使用 --outcome APPROVED
 ```
+
+每次 submit 都需要 `--task`、`--request-id` 和 `--handoff`。交接只选一组证据：`--new-sha`，`--review-id` 搭配 `--outcome APPROVED` 或 `CHANGES_REQUESTED`，或 `--outcome blocked` 搭配非空 `--reason`。
 
 `--handoff` 明确表示本任务工作已结束、交回权限。提交后不得继续该任务的工具、文件/GitHub 写操作或延迟工作；需要新增工作时重新领取适用的新任务。
 

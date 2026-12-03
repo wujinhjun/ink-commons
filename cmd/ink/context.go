@@ -17,17 +17,21 @@ import (
 	"github.com/wujinhjun/ink-commons/internal/execution"
 )
 
+var gitSHA = regexp.MustCompile(`^[a-f0-9]{40}$`)
+
 func readContext(options *cliOptions) *cobra.Command {
-	command := &cobra.Command{Use: "context PR_URL", Short: "Read review conversation context"}
+	command := &cobra.Command{Use: "context PR_URL|OWNER/REPO#NUMBER", Short: "Read review conversation context", Args: cobra.ExactArgs(1)}
 	flags := command.Flags()
-	sha := flags.String("sha", "", "current PR head SHA supplied by the reviewer task")
+	sha := flags.String("sha", "", "current PR head SHA supplied by the reviewer task (required)")
 	before := flags.String("before", "", "review cutoff or next_before from the previous page")
 
+	_ = command.MarkFlagRequired("sha")
+
 	command.RunE = func(_ *cobra.Command, args []string) error {
-		if len(args) != 1 || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(*sha) {
-			return errors.New("usage: ink context --sha HEAD_SHA [--before CURSOR] PR_URL")
+		if !gitSHA.MatchString(*sha) {
+			return errors.New("--sha must be a 40-character lowercase hexadecimal SHA")
 		}
-		path, err := prURLWorkPath(args[0])
+		path, err := workPath(args[0])
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/wujinhjun/ink-commons/internal/ink/statedb"
 )
@@ -241,6 +242,11 @@ func (s *Service) registerConfig(name string, values ConfigValues) (Repository, 
 			return Repository{}, false, apiError{409, "repository already registered with different overrides"}
 		}
 		return effective.Repository, false, tx.Commit()
+	}
+	// A new explicit bot command needs a route after applying defaults.
+	if _, explicit := values["reviewer_command"]; explicit &&
+		strings.TrimSpace(effective.Repository.ReviewerCommand) != "" && effective.Repository.ReviewerRoute == nil {
+		return Repository{}, false, apiError{400, "reviewer_command (--github-command) requires an effective reviewer_route; supply --provider and --target or configure a default reviewer_route"}
 	}
 	if err := s.validateRuntimeMergeIdentity(effective.Repository); err != nil {
 		return Repository{}, false, err

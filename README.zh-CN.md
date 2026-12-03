@@ -81,6 +81,8 @@ EOF
 
 下一步：参考 [`config.example.json`](config.example.json)（附 [`config.schema.json`](config.schema.json) 校验）配置 `github_reader`（及可选 `github_merger`），通过 `ink repo add owner/repo` 注册仓库，并运行 `ink init && ink init --check` 安装 Agent 协作技能。
 
+运行 `ink doctor` 检查守护进程与合作式仓库的 reviewer 路由。Agent 会话使用 pre-push hook 或省略显式路由领取任务时，请设置 `INK_PROVIDER`、`INK_TARGET` 和 `INK_SESSION`。
+
 ## 文档导航
 
 | 主题 | 文档 |

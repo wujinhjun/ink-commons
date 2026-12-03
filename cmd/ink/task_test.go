@@ -23,7 +23,6 @@ func TestTaskCLIUsesDurablePrivateCredentialAndIdempotentSubmission(t *testing.T
 	}
 	defer os.RemoveAll(dir)
 	t.Setenv("INK_DATA_DIR", dir)
-	t.Setenv("INK_PROVIDER", "")
 	t.Setenv("INK_PROVIDER", "chat")
 	t.Setenv("INK_TARGET", "developer")
 	t.Setenv("INK_SESSION", "discord:123")
@@ -85,6 +84,37 @@ func TestTaskCLIUsesDurablePrivateCredentialAndIdempotentSubmission(t *testing.T
 	t.Setenv("INK_TARGET", "other")
 	if err := run([]string{"task", "claim", "--task", id}); err == nil {
 		t.Fatal("credential reused from another route")
+	}
+
+	humanID := uuid.NewString()
+	humanClaim := filepath.Join(dir, "human.json")
+	if err := run([]string{"task", "claim", "--task", humanID, "--claim-file", humanClaim, "--github-login", "human"}); err != nil {
+		t.Fatal(err)
+	}
+	human := <-requests
+	if human["github_login"] != "human" || human["route"] != nil {
+		t.Fatalf("explicit human claim did not override the route environment")
+	}
+	for _, evidence := range [][]string{
+		{"--review-id", "42", "--outcome", "APPROVED"},
+		{"--outcome", "blocked", "--reason", "missing input"},
+	} {
+		args := []string{"task", "submit", "--task", humanID, "--claim-file", humanClaim, "--handoff", "--request-id", "stable"}
+		if err := run(append(args, evidence...)); err != nil {
+			t.Fatal(err)
+		}
+		result := <-requests
+		submission, ok := result["submission"].(map[string]any)
+		if !ok || submission["request_id"] != "stable" || result["token"] != human["token"] {
+			t.Fatal("submission lost the original credential or request ID")
+		}
+	}
+	if err := run([]string{"task", "retry", "--task", humanID, "--claim-file", humanClaim}); err != nil {
+		t.Fatal(err)
+	}
+	retry := <-requests
+	if retry["path"] != "/v1/tasks/"+humanID+"/retry" || retry["token"] != human["token"] || retry["submission"] != nil {
+		t.Fatal("retry did not reuse the original credential")
 	}
 }
 
@@ -164,13 +194,13 @@ func TestTaskClaimExplicitRouteWithoutEnvironment(t *testing.T) {
 	id := uuid.NewString()
 	if err := run([]string{"task",
 		"claim", "--task", id,
-		"--provider", "chat", "--target", "review-project", "--session", "discord:123",
+		"--provider", " chat ", "--target", " review-project ", "--session", " discord:123 ",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	claim := <-requests
 	route, ok := claim["route"].(map[string]any)
-	if !ok || route["provider"] != "chat" || route["target"] != "review-project" || route["session"] != "discord:123" {
+	if !ok || route["provider"] != " chat " || route["target"] != " review-project " || route["session"] != " discord:123 " {
 		t.Fatalf("explicit claim route not sent: %#v", claim["route"])
 	}
 
@@ -182,7 +212,7 @@ func TestTaskClaimExplicitRouteWithoutEnvironment(t *testing.T) {
 	}
 	submitted := <-requests
 	route, ok = submitted["route"].(map[string]any)
-	if !ok || route["target"] != "review-project" || route["session"] != "discord:123" {
+	if !ok || route["target"] != " review-project " || route["session"] != " discord:123 " {
 		t.Fatalf("submit lost the explicit claim route: %#v", submitted["route"])
 	}
 
@@ -252,16 +282,6 @@ func TestTaskClaimRecoversFromRejectedEnvironmentRoute(t *testing.T) {
 	credential, err = readTaskCredential(filepath.Join(dir, "claims", id+".json"))
 	if err != nil || credential.Rejected || credential.Route == nil || credential.Route.Target != "correct-project" {
 		t.Fatalf("corrected credential not persisted: %#v %v", credential, err)
-	}
-}
-
-func TestExplicitTaskRoutePreservesExactValues(t *testing.T) {
-	route, err := explicitTaskRoute(" chat ", " target ", " discord:123 ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if route.Provider != " chat " || route.Target != " target " || route.Session != " discord:123 " {
-		t.Fatalf("explicit route was normalized: %#v", route)
 	}
 }
 

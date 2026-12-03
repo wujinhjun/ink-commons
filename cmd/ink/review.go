@@ -24,6 +24,8 @@ func review(options *cliOptions) *cobra.Command {
 	}{Role: "reviewer"}
 	var route execution.Route
 	assigneeFlags(command, &change.Assignee, &route, &change.Human, false)
+	command.Flags().Lookup("github-login").Usage = "reviewer GitHub login (required)"
+	_ = command.MarkFlagRequired("github-login")
 
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		path, err := workPath(args[0])

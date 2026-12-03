@@ -4,11 +4,13 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wujinhjun/ink-commons/internal/ink"
@@ -36,6 +38,7 @@ func TestRegisterDetectsGitRemoteAndUsesLocalDaemon(t *testing.T) {
 		}
 		received <- repo
 		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(repo)
 	})}
 	go server.Serve(ln)
 	defer server.Close()
@@ -80,6 +83,62 @@ func TestRepositoryDefaultsAndApprovalConfig(t *testing.T) {
 		}
 		if test.valid && (cfg.RepositoryDefaults.ReviewerLogin != "reviewer" || cfg.RepositoryDefaults.PostApproval == nil) {
 			t.Fatal("lost defaults")
+		}
+	}
+}
+
+func TestRegisterExplicitRouteRequiresProviderAndTarget(t *testing.T) {
+	for _, flag := range []string{"--parent=channel", "--session=thread", "--provider=chat", "--target=project", "--provider=", "--session="} {
+		if err := run([]string{"register", "acme/project", flag}); err == nil || !strings.Contains(err.Error(), "--provider and --target are required") {
+			t.Errorf("register %s: %v", flag, err)
+		}
+	}
+}
+
+func TestRepositoryWriteWarningsUseEffectivePolicyInTextMode(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ink-reg-warning-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	listener, err := net.Listen("unix", filepath.Join(dir, "ink.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/repositories":
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"repo":"acme/project","task_mode":"cooperative","reviewer_login":"human"}`)
+		case "PATCH /v1/repositories/acme/project":
+			io.WriteString(w, `{"repo":"acme/project","task_mode":"cooperative","reviewer_login":"human","reviewer_route":{"provider":"chat","target":"reviews"}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})}
+	go server.Serve(listener)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"register", "acme/project", "--github-login", "human"}, "has no reviewer_route"},
+		{[]string{"repo", "update", "acme/project", "--values", `{"reviewer_login":"human"}`}, "has neither session nor parent"},
+	} {
+		args := append([]string{"--data", dir}, tc.args...)
+		warning := captureCLIStream(t, &os.Stderr, args)
+		if !strings.Contains(string(warning), "ink: warning: acme/project:") || !strings.Contains(string(warning), tc.want) || !strings.Contains(string(warning), "--parent") {
+			t.Errorf("unexpected warning: %s", warning)
+		}
+		args = append(args, "--json")
+		output := captureOperationsOutput(t, args)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(output, &fields); err != nil || string(fields["task_mode"]) != `"cooperative"` || fields["warnings"] != nil {
+			t.Errorf("unexpected repository JSON: %s", output)
+		}
+		if warning := captureCLIStream(t, &os.Stderr, args); len(warning) != 0 {
+			t.Errorf("unexpected stderr in JSON mode: %s", warning)
 		}
 	}
 }
