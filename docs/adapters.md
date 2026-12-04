@@ -60,7 +60,10 @@ With an empty Reviewer `route.session`, `prepare` returns
 `ink-review:<repository>#<pull_number>` without contacting the webhook.
 Re-reviews of that PR reuse the same identifier. Declare both `prepare` and
 `prepare_stateless` to let cooperative wakes retry temporary preparation failures
-within the configured attempt limit. A fixed session can also be
+within the configured attempt limit. For reviewer routes with neither a session
+nor a parent, `ink doctor`, `ink register`, and `ink repo update` check for
+both declarations and require that the provider omit `placement` to recognize
+parentless preparation. A fixed session can also be
 configured directly. Turn off `review.require_same_channel`,
 `review.reuse_development_thread` and `review.context.thread_history` for
 repositories using this provider.

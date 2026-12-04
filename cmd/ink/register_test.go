@@ -108,10 +108,24 @@ func TestRepositoryWriteWarningsUseEffectivePolicyInTextMode(t *testing.T) {
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/repositories":
+			var repo ink.Repository
+			if err := json.NewDecoder(r.Body).Decode(&repo); err != nil {
+				t.Errorf("invalid registration: %v", err)
+				http.Error(w, "invalid registration", http.StatusBadRequest)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
-			io.WriteString(w, `{"repo":"acme/project","task_mode":"cooperative","reviewer_login":"human"}`)
+			repo.TaskMode = "cooperative"
+			_ = json.NewEncoder(w).Encode(repo)
 		case "PATCH /v1/repositories/acme/project":
 			io.WriteString(w, `{"repo":"acme/project","task_mode":"cooperative","reviewer_login":"human","reviewer_route":{"provider":"chat","target":"reviews"}}`)
+		case "PATCH /v1/repositories/acme/webhook":
+			io.WriteString(w, `{"repo":"acme/webhook","task_mode":"cooperative","reviewer_route":{"provider":"webhook","target":"reviews"}}`)
+		case "GET /v1/runtime":
+			io.WriteString(w, `{"providers":[
+				{"name":"webhook","capabilities":["prepare","prepare_stateless","wake"]},
+				{"name":"chat","capabilities":["prepare","placement","wake"]}
+			]}`)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
@@ -125,10 +139,16 @@ func TestRepositoryWriteWarningsUseEffectivePolicyInTextMode(t *testing.T) {
 	}{
 		{[]string{"register", "acme/project", "--github-login", "human"}, "has no reviewer_route"},
 		{[]string{"repo", "update", "acme/project", "--values", `{"reviewer_login":"human"}`}, "has neither session nor parent"},
+		{[]string{"register", "acme/webhook", "--github-login", "reviewer", "--provider", "webhook", "--target", "reviews"}, ""},
+		{[]string{"repo", "update", "acme/webhook", "--values", `{"reviewer_route":{"provider":"webhook","target":"reviews"}}`}, ""},
 	} {
 		args := append([]string{"--data", dir}, tc.args...)
 		warning := captureCLIStream(t, &os.Stderr, args)
-		if !strings.Contains(string(warning), "ink: warning: acme/project:") || !strings.Contains(string(warning), tc.want) || !strings.Contains(string(warning), "--parent") {
+		if tc.want == "" && len(warning) != 0 {
+			t.Errorf("unexpected warning for valid parentless route: %s", warning)
+		}
+		if tc.want != "" && (!strings.Contains(string(warning), "ink: warning: acme/project:") ||
+			!strings.Contains(string(warning), tc.want) || !strings.Contains(string(warning), "--parent")) {
 			t.Errorf("unexpected warning: %s", warning)
 		}
 		args = append(args, "--json")
