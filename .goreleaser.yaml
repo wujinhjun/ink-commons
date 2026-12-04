@@ -28,6 +28,19 @@ builds:
         -X main.buildVersion={{ .Version }}
         -X main.buildRevision={{ .FullCommit }}
 
+  - id: ink-adapter-webhook
+    main: ./cmd/ink-adapter-webhook
+    binary: ink-adapter-webhook
+    env: *pure_go
+    goos: *supported_os
+    goarch: *supported_arch
+    flags: *build_flags
+    ldflags:
+      - >-
+        -s -w
+        -X main.buildVersion={{ .Version }}
+        -X main.buildRevision={{ .FullCommit }}
+
   - id: ink-web
     main: ./cmd/ink-web
     binary: ink-web
@@ -44,7 +57,7 @@ builds:
 
 archives:
   - id: ink-commons
-    ids: [ink, ink-adapter-ccconnect]
+    ids: [ink, ink-adapter-ccconnect, ink-adapter-webhook]
     formats: [tar.gz]
     name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
     files:
