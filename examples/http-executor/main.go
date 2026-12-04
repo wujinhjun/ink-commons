@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+// The demo decodes only the fields it uses. It accepts optional protocol
+// guidance without interpreting it or running any commands.
 type request struct {
 	Version   int    `json:"version"`
 	Operation string `json:"operation"`

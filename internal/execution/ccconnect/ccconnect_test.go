@@ -499,10 +499,10 @@ func TestCooperativeWakeRequiresClaimBeforeAnyWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.WakeTask(context.Background(), execution.Route{Provider: Name, Target: "developer", Session: "discord:123"}, execution.Delivery{TaskID: "task-1", URL: "https://github.com/acme/project/pull/42"}); err != nil {
+	if err := e.WakeTask(context.Background(), execution.Route{Provider: Name, Target: "developer", Session: "discord:123"}, execution.Delivery{TaskID: "task-1", Role: "developer", URL: "https://github.com/acme/project/pull/42"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"not an execution authorization", "ink task claim --task 'task-1'", "--provider 'cc-connect'", "--target 'developer'", "--session 'discord:123'", "first=true", "first=false", "--handoff", "--request-id", "--new-sha", "--review-id", "After handoff, perform no more work", "never repeat code work"} {
+	for _, required := range []string{"not an execution authorization", "ink task claim --task 'task-1'", "--provider 'cc-connect'", "--target 'developer'", "--session 'discord:123'", "first=true", "first=false", "--handoff", "--request-id", "--new-sha", "--outcome blocked", "After handoff, perform no more work", "without repeating work"} {
 		if !strings.Contains(prompt, required) {
 			t.Fatalf("missing %q", required)
 		}
@@ -529,7 +529,7 @@ func TestCooperativeWakeRequiresClaimBeforeAnyWork(t *testing.T) {
 	if !strings.HasPrefix(prompt, wantHeader) {
 		t.Fatalf("unexpected merge conflict wake: %s", prompt)
 	}
-	if !strings.Contains(prompt, "before a successful claim with first=true") ||
+	if !strings.Contains(prompt, "only after a successful claim with first=true") ||
 		!strings.Contains(prompt, "try merging the two commits locally") ||
 		strings.Contains(prompt, "rebase") {
 		t.Fatalf("unexpected merge conflict instructions: %s", prompt)
@@ -547,7 +547,7 @@ func TestMergeCompletionNotificationCarriesOutcomeAndReadOnlyStatusCommand(t *te
 		if input["event"] != "ink-commons:pr_merged" || input["project"] != "developer" || input["session_key"] != "discord:123" {
 			t.Fatal(input)
 		}
-		for _, required := range []string{`"state":"merged"`, `"auto_merge_enabled":true`, `"merge_sha":"def"`, "ink notification ack --event 'merge-event'", "ink notification status --event 'merge-event'", "Do not perform a merge yourself", "do not poll", "first=false"} {
+		for _, required := range []string{`"state":"merged"`, `"auto_merge_enabled":true`, `"merge_sha":"def"`, "ink notification ack --event 'merge-event'", "ink notification status --event 'merge-event'", "Do not claim, edit, commit, push, merge, or deploy", "Do not poll", "first=false"} {
 			if !strings.Contains(input["prompt"], required) {
 				t.Fatalf("completion missing %q", required)
 			}

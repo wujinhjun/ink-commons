@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/wujinhjun/ink-commons/internal/execution/prompt"
 )
 
 type HandlerFunc func(context.Context, Request) (Response, error)
@@ -54,7 +56,7 @@ func validRequest(r Request) bool {
 	if r.Version != 1 || strings.TrimSpace(r.Operation) == "" {
 		return false
 	}
-	if !r.Route.Valid(r.Operation == "prepare" || r.Operation == "placement") {
+	if !r.Route.Valid(r.Operation == "prepare" || r.Operation == "placement") || !validProtocol(r) {
 		return false
 	}
 	if r.Operation == "notify" {
@@ -94,4 +96,34 @@ func validRequest(r Request) bool {
 	task := r.Task
 	return task != nil && task.TaskID != "" && task.SHA != "" && task.Repository != "" && task.Number > 0 &&
 		(task.Role == "reviewer" || task.Role == "developer")
+}
+
+// Protocol guidance is optional for older senders. Its commands are scoped to
+// the operation and may be omitted by senders that only provide instructions.
+func validProtocol(r Request) bool {
+	if r.Protocol == nil {
+		return true
+	}
+	switch r.Operation {
+	case "deliver", "wake", "notify", "blocked_notice":
+	default:
+		return false
+	}
+	if r.Protocol.Commands == nil {
+		return true
+	}
+	commands := *r.Protocol.Commands
+	switch r.Operation {
+	case "deliver":
+		commands.ContextCommand = ""
+	case "wake":
+		commands.ClaimCommand, commands.SubmitCommand, commands.BlockedSubmitCommand, commands.StatusCommand = "", "", "", ""
+	case "notify":
+		if r.RequireACK != nil && *r.RequireACK {
+			commands.ACKCommand, commands.StatusCommand = "", ""
+		}
+	case "blocked_notice":
+		commands.RetryCommand = ""
+	}
+	return commands == (prompt.Commands{})
 }
