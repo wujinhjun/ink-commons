@@ -34,6 +34,7 @@ type TaskWake struct {
 	Request             *execution.Delivery               `json:"request,omitempty"`
 	Preparation         string                            `json:"preparation,omitempty"`
 	PreparationAttempts int                               `json:"preparation_attempts,omitempty"`
+	StatelessPrepare    bool                              `json:"stateless_prepare,omitempty"`
 	Allocation          *execution.ConversationAllocation `json:"allocation,omitempty"`
 	AllocationError     string                            `json:"allocation_error,omitempty"`
 	RecoveryAttempts    int                               `json:"recovery_attempts,omitempty"`
@@ -429,6 +430,8 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 						w.Workflow.Reason = "Wake accepted by the execution provider. Waiting for the " + t.Role + " to claim."
 					case h.Assignee.Route.Session != "" && !reviewChannelUnverified(w, t):
 						w.Workflow.Reason = "Conversation assigned to " + h.Assignee.Route.Session + ". Waiting for wake acceptance."
+					case h.Wake.Preparation == "preparing" && h.Wake.StatelessPrepare:
+						w.Workflow.Reason = "Waiting for deterministic session preparation"
 					case h.Wake.Preparation == "preparing":
 						w.Workflow.Reason = "Waiting for conversation allocation to be confirmed"
 					default:
@@ -442,7 +445,7 @@ func (w *Work) refreshHandoffWorkflow(now time.Time, c Reliability) {
 					}
 					w.raiseAlert(code, t.ID, h.Wake.Error, AlertTarget{TaskID: t.ID}, now)
 				}
-				if h.Wake.Preparation == "preparing" {
+				if h.Wake.Preparation == "preparing" && !h.Wake.StatelessPrepare {
 					message := "Conversation allocation is unresolved. Verify and bind an existing session."
 					if t.Role == "reviewer" {
 						message = "Conversation allocation is unresolved. Verify the thread, then use ink review --github-login LOGIN --provider PROVIDER --target PROJECT --session SESSION PR_URL. Include --github-command if configured."

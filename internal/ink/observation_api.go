@@ -119,7 +119,7 @@ func summarizeProvider(name string, provider execution.Executor) providerSummary
 	}{
 		{"blocked_notice", blocked}, {"conversation_context", history},
 		{"deliver", true}, {"notify", notify}, {"placement", placement},
-		{"prepare", true}, {"status", monitor}, {"stop", monitor}, {"wake", wake},
+		{"prepare", true}, {"prepare_stateless", false}, {"status", monitor}, {"stop", monitor}, {"wake", wake},
 	}
 
 	info := providerSummary{Name: name, Capabilities: []string{}}

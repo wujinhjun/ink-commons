@@ -48,7 +48,7 @@ func New(client *http.Client, endpoint, token string, capabilities []string, man
 	caps := make(map[string]bool)
 	for _, capability := range capabilities {
 		switch capability {
-		case "prepare", "deliver", "wake", "notify", "blocked_notice", "placement", "conversation_context", "status", "stop":
+		case "prepare", "prepare_stateless", "deliver", "wake", "notify", "blocked_notice", "placement", "conversation_context", "status", "stop":
 		default:
 			return nil, fmt.Errorf("unknown adapter capability")
 		}
@@ -59,6 +59,9 @@ func New(client *http.Client, endpoint, token string, capabilities []string, man
 	}
 	if len(caps) == 0 {
 		return nil, fmt.Errorf("adapter capabilities must be declared explicitly")
+	}
+	if caps["prepare_stateless"] && !caps["prepare"] {
+		return nil, fmt.Errorf("prepare_stateless needs the prepare capability")
 	}
 	if managed {
 		if !caps["deliver"] || !caps["status"] || !caps["stop"] || token == "" {

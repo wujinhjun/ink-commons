@@ -11,6 +11,7 @@ build:
 	mkdir -p bin
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags "-X $(INK_PACKAGE).BuildRevision=$(REVISION) -X $(INK_PACKAGE).BuildVersion=$(VERSION)" -o bin/ink ./cmd/ink
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags "-X main.buildRevision=$(REVISION) -X main.buildVersion=$(VERSION)" -o bin/ink-adapter-ccconnect ./cmd/ink-adapter-ccconnect
+	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags "-X main.buildRevision=$(REVISION) -X main.buildVersion=$(VERSION)" -o bin/ink-adapter-webhook ./cmd/ink-adapter-webhook
 
 web-deps:
 	$(NPM) --prefix web ci --no-audit --no-fund
