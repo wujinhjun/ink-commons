@@ -3,8 +3,10 @@ package ccconnect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,132 @@ import (
 )
 
 type testTransport func(*http.Request) (*http.Response, error)
+
+func TestWebhookReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		wantError  string
+	}{
+		{name: "legacy", status: http.StatusOK, body: `{"status":"accepted"}`},
+		{name: "legacy with extra ID", status: http.StatusOK, body: `{"status":"accepted","id":42}`},
+		{name: "Craftworks accepted", status: http.StatusAccepted, body: `{"id":"evt_123"}`},
+		{name: "Craftworks OK", status: http.StatusOK, body: `{"id":"evt_123"}`},
+		{name: "empty receipt", status: http.StatusAccepted, body: `{}`, wantError: "cc-connect did not accept the task"},
+		{name: "blank ID", status: http.StatusAccepted, body: `{"id":" "}`, wantError: "cc-connect did not accept the task"},
+		{name: "numeric ID", status: http.StatusAccepted, body: `{"id":42}`, wantError: "cc-connect did not accept the task"},
+		{name: "non-2xx", status: http.StatusConflict, body: `{"id":"evt_123"}`, wantError: "upstream HTTP 409"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				const event = "ink-commons:reviewer"
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer hook-test" ||
+					r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-Ink-Event") != event ||
+					r.Header.Get("X-Ink-Delivery") == "" {
+					t.Error("expected an authenticated JSON POST with both Ink headers")
+				}
+				want := map[string]string{"event": event, "project": "reviewer", "session_key": "discord:123", "prompt": "review this change"}
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !maps.Equal(body, want) {
+					t.Errorf("unexpected request body: %v (%v)", body, err)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			e, err := New(server.Client(), server.URL, "hook-test", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			route := execution.Route{Target: "reviewer", Session: "discord:123"}
+			err = e.sendPrompt(context.Background(), route, "ink-commons:reviewer", "review this change", "")
+			switch {
+			case tc.wantError == "" && err != nil:
+				t.Fatalf("unexpected rejection: %v", err)
+			case tc.wantError != "" && (err == nil || err.Error() != tc.wantError):
+				t.Fatalf("expected %q, got %v", tc.wantError, err)
+			}
+			if tc.status == http.StatusConflict {
+				var status execution.HTTPStatusError
+				if !errors.As(err, &status) || int(status) != tc.status {
+					t.Fatalf("expected typed HTTP status %d, got %v", tc.status, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWebhookDeliveryKeys(t *testing.T) {
+	var event, key string
+	client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		event = r.Header.Get("X-Ink-Event")
+		key = r.Header.Get("X-Ink-Delivery")
+		return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(`{"id":"evt_123"}`))}, nil
+	})}
+	e, err := New(client, "http://127.0.0.1:9111/hook", "hook-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	route := execution.Route{Provider: Name, Target: "reviewer", Session: "discord:123"}
+	task := execution.Delivery{TaskID: "task-1", Role: "reviewer", AttemptID: "attempt-1"}
+	notification := execution.Notification{EventID: "attempt-1", Event: "review_approved"}
+	seen := make(map[string]int)
+	for _, tc := range []struct {
+		event string
+		send  func() error
+		group int
+	}{
+		{"ink-commons:reviewer", func() error { return e.Deliver(ctx, route, task) }, 1},
+		{"ink-commons:reviewer", func() error { return e.Deliver(ctx, route, task) }, 1},
+		{"ink-commons:task-wake", func() error { return e.WakeTask(ctx, route, task) }, 2},
+		{"ink-commons:task-wake", func() error { return e.WakeTask(ctx, route, task) }, 2},
+		{"ink-commons:review_approved", func() error { return e.Notify(ctx, route, notification, true) }, 3},
+		{"ink-commons:review_approved", func() error { return e.Notify(ctx, route, notification, true) }, 3},
+	} {
+		if err := tc.send(); err != nil {
+			t.Fatal(err)
+		}
+		if event != tc.event || key == "" {
+			t.Fatalf("unexpected webhook headers: event=%q key=%q", event, key)
+		}
+		if previous, ok := seen[key]; ok && previous != tc.group {
+			t.Fatalf("delivery key %q reused across events", key)
+		}
+		seen[key] = tc.group
+	}
+	if len(seen) != 3 {
+		t.Fatalf("expected each event's retry to reuse its key, got %v", seen)
+	}
+	notification.Merge = &execution.MergeStatus{Enabled: true, State: "waiting"}
+	if err := e.Notify(ctx, route, notification, true); err != nil {
+		t.Fatal(err)
+	}
+	if key == "" || seen[key] != 0 {
+		t.Fatalf("updated notification payload reused delivery key %q", key)
+	}
+	seen[key] = 4
+
+	task.AttemptID = "attempt-2"
+	if err := e.Deliver(ctx, route, task); err != nil {
+		t.Fatal(err)
+	}
+	if key == "" || seen[key] != 0 {
+		t.Fatalf("new attempt reused delivery key %q", key)
+	}
+	seen[key] = 5
+
+	task.AttemptID = ""
+	for range 2 {
+		if err := e.WakeTask(ctx, route, task); err != nil {
+			t.Fatal(err)
+		}
+		if key == "" || seen[key] != 0 {
+			t.Fatalf("wake without an attempt ID reused delivery key %q", key)
+		}
+		seen[key] = 6
+	}
+}
 
 func TestApprovalNotificationEntersDeveloperContext(t *testing.T) {
 
