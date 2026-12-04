@@ -195,8 +195,13 @@ func (s *Service) removalBlocker(work *Work) string {
 		return "repository has an unresolved execution or task handoff; settle it before removal"
 	}
 	for _, task := range work.executionTasks() {
+		h := task.Handoff
+		// A superseded stateless wake cannot retry or leave an allocation to settle.
+		if h != nil && h.State == "superseded" && h.Wake.StatelessPrepare && h.Wake.Allocation == nil {
+			h = nil
+		}
 		if (task.Preparation != nil && task.Preparation.Preparation == "preparing") ||
-			(task.Handoff != nil && task.Handoff.Wake.Preparation == "preparing") {
+			(h != nil && h.Wake.Preparation == "preparing") {
 			return "repository has unresolved conversation preparation; settle it before removal"
 		}
 	}

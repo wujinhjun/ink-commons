@@ -23,11 +23,14 @@ func TestWebhookWakePreparationRetry(t *testing.T) {
 		failures      []int
 		wantPrepares  int
 		wantWake      bool
+		removeStatus  int
 	}{
-		{"retry after restart", "", true, []int{503}, 2, true},
-		{"exhaustion", "task_wake_exhausted", true, []int{503, 429}, 2, false},
-		{"permanent rejection", "task_wake_rejected", true, []int{400}, 1, false},
-		{"legacy preparation remains fenced", "", false, []int{503}, 1, false},
+		{"retry after restart", "", true, []int{503}, 2, true, 0},
+		{"exhaustion", "task_wake_exhausted", true, []int{503, 429}, 2, false, 0},
+		{"permanent rejection", "task_wake_rejected", true, []int{400}, 1, false, 0},
+		{"legacy preparation remains fenced", "", false, []int{503}, 1, false, 0},
+		{"superseded stateless preparation allows removal", "", true, []int{503}, 1, false, http.StatusOK},
+		{"superseded legacy preparation blocks removal", "", false, []int{503}, 1, false, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHandoffFixture(t)
@@ -111,6 +114,25 @@ func TestWebhookWakePreparationRetry(t *testing.T) {
 			wake := dispatch()
 			if prepares != 1 || len(wakes) != 0 || wake.Attempts != 0 {
 				t.Fatalf("failed preparation consumed wake budget: %+v", wake)
+			}
+			if tc.removeStatus != 0 {
+				if wake.Preparation != "preparing" || !now.Before(wake.RetryAt) {
+					t.Fatalf("expected preparation retry backoff: %+v", wake)
+				}
+				previous := f.work(t).Task.ID
+				f.pull.Head.SHA = strings.Repeat("b", 40)
+				f.observe(t)
+				work := f.work(t)
+				archived := work.findTask(previous)
+				if work.Task == nil || work.Task.ID == previous || archived == nil ||
+					archived.Handoff == nil || archived.Handoff.State != "superseded" {
+					t.Fatalf("new head did not supersede task %s", previous)
+				}
+				out := lifecycleRequest(t, f.s, http.MethodDelete, "/v1/repositories/"+f.repo.Repo, "", tc.removeStatus)
+				if tc.removeStatus == http.StatusConflict && !strings.Contains(out.Body.String(), "unresolved conversation preparation") {
+					t.Fatalf("incorrect removal blocker: %s", out.Body)
+				}
+				return
 			}
 			if wake.Stopped == "" {
 				if wake.RetryAt.IsZero() || wake.Allocation != nil {
