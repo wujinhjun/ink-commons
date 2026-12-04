@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/wujinhjun/ink-commons/internal/execution"
 )
 
@@ -253,7 +255,7 @@ func (e *Executor) Deliver(ctx context.Context, route execution.Route, task exec
 	if task.Feedback != "" {
 		prompt += "\nPrevious workflow feedback:\n" + task.Feedback
 	}
-	return e.sendPrompt(ctx, route, "ink-commons:"+task.Role, prompt)
+	return e.sendPrompt(ctx, route, "ink-commons:"+task.Role, prompt, task.AttemptID)
 }
 
 func (e *Executor) Notify(ctx context.Context, route execution.Route, n execution.Notification, requireACK bool) error {
@@ -282,22 +284,40 @@ func (e *Executor) Notify(ctx context.Context, route execution.Route, n executio
 		prompt += "\nBefore replying, run: ink notification ack --event " + quoted + ". If ink is not on PATH, use the installed Ink Commons executable. Only if first=true, continue; first=false means already received or superseded, so do not repeat the acknowledgement. If the command fails, report the receipt failure and do not claim successful receipt.\n"
 		prompt += "After first=true, query once: ink notification status --event " + quoted + ". This is a read-only local observation; do not poll, wait, or change configuration. Report merge.state: merged means already merged (include merge_sha); waiting means auto-merge is enabled but prerequisites are not yet met (include reason); blocked means report the reason; unknown means outcome is unconfirmed; disabled means automatic merge is disabled; closed means closed without merging. If superseded or not_approved, state that this event no longer describes the current head/approval. On status failure, report only the event's known fact and that current merge status could not be read, without claiming it is unmerged. Do not repeat a generic warning that approval does not mean merged when status confirms a merge. Do not infer deployment from merge. Briefly acknowledge the result in the development conversation and end this turn. Receipt confirms delivery only, not completion of work.\n"
 	}
-	return e.sendPrompt(ctx, route, "ink-commons:"+n.Event, prompt)
+	return e.sendPrompt(ctx, route, "ink-commons:"+n.Event, prompt, n.EventID)
 }
 
-func (e *Executor) sendPrompt(ctx context.Context, route execution.Route, event, prompt string) error {
+func (e *Executor) sendPrompt(ctx context.Context, route execution.Route, event, prompt, deliveryID string) error {
+	var key string
+	if deliveryID == "" {
+		id, err := uuid.NewRandom()
+		if err != nil {
+			return fmt.Errorf("generate cc-connect delivery ID: %w", err)
+		}
+		key = id.String()
+	} else {
+		// Craftworks rejects reuse of a key with a changed payload. A retry can
+		// carry a refreshed merge observation or a different destination.
+		digest := sha256.Sum256([]byte(fmt.Sprintf("%q %q %q %q %q", deliveryID, event, route.Target, route.Session, prompt)))
+		key = hex.EncodeToString(digest[:])
+	}
+	headers := http.Header{"X-Ink-Event": {event}, "X-Ink-Delivery": {key}}
 	body := map[string]string{"project": route.Target, "session_key": route.Session, "prompt": prompt, "event": event}
 	var ack struct {
-		Status string `json:"status"`
+		Status string          `json:"status"`
+		ID     json.RawMessage `json:"id"`
 	}
-	err := execution.PostJSON(ctx, e.client, e.endpoint, "Bearer "+e.token, body, &ack)
-	if err != nil {
+	if err := execution.PostJSONWithHeaders(ctx, e.client, e.endpoint, "Bearer "+e.token, headers, body, &ack); err != nil {
 		return err
 	}
-	if ack.Status != "accepted" {
-		return fmt.Errorf("cc-connect did not accept the task")
+	if ack.Status == "accepted" {
+		return nil
 	}
-	return nil
+	var id string
+	if json.Unmarshal(ack.ID, &id) == nil && strings.TrimSpace(id) != "" {
+		return nil
+	}
+	return fmt.Errorf("cc-connect did not accept the task")
 }
 
 // Discord sessions can optionally carry a user ID after the channel ID.
@@ -338,7 +358,7 @@ func (e *Executor) WakeTask(ctx context.Context, route execution.Route, task exe
 		developerInstructions = "Developer: Read conflict_base_ref and conflict_base_sha from the claimed delivery. Verify that both PR refs still match the delivered SHAs and try merging the two commits locally. If there is an actual conflict, resolve it on the PR branch, run the relevant checks, and push a new head for review. If the refs changed or the local merge succeeds, submit a blocked handoff describing what you observed."
 	}
 	prompt := header + fmt.Sprintf("First run: %s\nUse the installed Ink Commons executable if ink is not on PATH. The command carries the assigned route flags and does not depend on CC_PROJECT/CC_SESSION_KEY. Do not edit, run checks, submit reviews or push before a successful claim with first=true. On first=false or conflict, do not execute again; report the status if needed. Read the returned delivery for the exact SHA, role, GitHub identity/command, review URL and context cutoff. Reviewer: inspect that exact SHA, verify the configured identity, and submit a formal APPROVED or CHANGES_REQUESTED review. %s Read enabled history with ink context before reviewing. After all task tools and writes have finished, explicitly hand off using ink task submit --task %s --handoff --request-id <stable-id> with --new-sha <pushed-sha> for a developer, or --review-id <id> --outcome APPROVED|CHANGES_REQUESTED for a reviewer. If blocked, submit --outcome blocked --reason <reason> --handoff. After handoff, perform no more work for this task. Check ink task status --task %s; if verification is pending, Ink retries it. Then report the result and end this turn. Do not sleep, poll in a loop, start background waiters, or immediately claim successor tasks to wait for review or CI. Retry a lost submit response with the same request ID and evidence; never repeat code work solely because the PR still says changes_requested.\n", taskClaimCommand(task.TaskID, route), developerInstructions, shellQuote(task.TaskID), shellQuote(task.TaskID))
-	return e.sendPrompt(ctx, route, "ink-commons:task-wake", prompt)
+	return e.sendPrompt(ctx, route, "ink-commons:task-wake", prompt, task.AttemptID)
 }
 
 func (e *Executor) NotifyTaskBlocked(ctx context.Context, session string, task execution.Delivery, reason string) error {

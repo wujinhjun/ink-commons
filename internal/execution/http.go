@@ -27,15 +27,20 @@ func IsLoopback(u *url.URL) bool {
 }
 
 func PostJSON(ctx context.Context, client *http.Client, endpoint, auth string, payload, result any) error {
+	return PostJSONWithHeaders(ctx, client, endpoint, auth, nil, payload, result)
+}
+
+// PostJSONWithHeaders adds request headers to a JSON POST.
+func PostJSONWithHeaders(ctx context.Context, client *http.Client, endpoint, auth string, headers http.Header, payload, result any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	return requestJSON(ctx, client, http.MethodPost, endpoint, auth, bytes.NewReader(data), result)
+	return requestJSON(ctx, client, http.MethodPost, endpoint, auth, headers, bytes.NewReader(data), result)
 }
 
 func GetJSON(ctx context.Context, client *http.Client, endpoint, auth string, result any) error {
-	return requestJSON(ctx, client, http.MethodGet, endpoint, auth, nil, result)
+	return requestJSON(ctx, client, http.MethodGet, endpoint, auth, nil, nil, result)
 }
 
 type HTTPStatusError int
@@ -44,10 +49,15 @@ func (e HTTPStatusError) Error() string {
 	return fmt.Sprintf("upstream HTTP %d", int(e))
 }
 
-func requestJSON(ctx context.Context, client *http.Client, method, endpoint, auth string, body io.Reader, result any) error {
+func requestJSON(ctx context.Context, client *http.Client, method, endpoint, auth string, headers http.Header, body io.Reader, result any) error {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return fmt.Errorf("invalid upstream request")
+	}
+	for key, values := range headers {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
 	}
 	if auth != "" {
 		req.Header.Set("Authorization", auth)

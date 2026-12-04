@@ -53,6 +53,14 @@ supported by its credentials and target runtime. Keep the Ink socket and state
 directory under the service UID and keep its claim credentials out of the
 adapter's execution environment.
 
+To send directly to a Craftworks webhook listener, set `INK_CC_CONNECT_URL`
+to its loopback route and use the same Bearer secret on both sides. Set the
+Craftworks route's `type_header` to `X-Ink-Event` and `dedup_header` to
+`X-Ink-Delivery`. Ink reuses a delivery key when the notification or attempt
+ID and the request payload match. Sends without either ID get a fresh key.
+The adapter accepts the legacy `200 {"status":"accepted"}` response and
+Craftworks `202` or `200` receipts with a nonblank string `id`.
+
 `target` is a cc-connect project. `session` uses `discord:CHANNEL_ID` (an
 optional additional `:USER_ID` is preserved), and `parent` is a Discord
 text-channel ID. Without a parent, new review placement follows a linked
