@@ -556,6 +556,7 @@
             "type": "string",
             "enum": [
               "prepare",
+              "prepare_stateless",
               "deliver",
               "wake",
               "notify",

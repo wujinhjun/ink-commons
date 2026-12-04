@@ -142,6 +142,13 @@ without recovery support stays unresolved after an ambiguous outcome. An
 operator can inspect the original destination and bind a verified existing
 session. Preparing a session never starts an agent.
 
+For cooperative wakes, a provider can declare `prepare_stateless` alongside
+`prepare` when the same unallocated request always computes the same session
+without side effects. Ink persists each attempt before sending it and retries
+temporary failures up to the configured execution attempt limit. A successful
+preparation opens a separate wake attempt budget. Requests with an allocation
+still use the reservation and read-only `find` flow.
+
 ## Conversation history
 
 The first request omits `before`. For older pages, pass the opaque cursor

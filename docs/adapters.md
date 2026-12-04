@@ -52,13 +52,15 @@ existing adapter already listens there. Match `--provider` to the daemon's
 provider name and configure its `url` as `http://127.0.0.1:8790/v1/execute`
 for this example. Set its `token_env` to the name of a daemon environment
 variable with the same value as the adapter's `INK_ADAPTER_TOKEN`. Declare
-`["prepare", "wake", "deliver", "notify", "blocked_notice"]` or the subset you
+`["prepare", "prepare_stateless", "wake", "deliver", "notify", "blocked_notice"]` or the subset you
 use. Leave `managed` off. Use `require_ack: true` if the notification recipient
 will acknowledge events through Ink.
 
 With an empty Reviewer `route.session`, `prepare` returns
 `ink-review:<repository>#<pull_number>` without contacting the webhook.
-Re-reviews of that PR reuse the same identifier. A fixed session can also be
+Re-reviews of that PR reuse the same identifier. Declare both `prepare` and
+`prepare_stateless` to let cooperative wakes retry temporary preparation failures
+within the configured attempt limit. A fixed session can also be
 configured directly. Turn off `review.require_same_channel`,
 `review.reuse_development_thread` and `review.context.thread_history` for
 repositories using this provider.
