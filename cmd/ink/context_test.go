@@ -33,7 +33,7 @@ func TestContextCLIUsesPrivateDaemonAndBoundSHA(t *testing.T) {
 			t.Errorf("wrong request: %s", r.URL)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"session":"discord:123","before":"1000","messages":[],"truncated":false}`))
+		w.Write([]byte(`{"session":"session:123","before":"1000","messages":[],"truncated":false}`))
 	})}
 	go server.Serve(ln)
 	defer server.Close()

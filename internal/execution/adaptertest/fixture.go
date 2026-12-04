@@ -6,18 +6,20 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/wujinhjun/ink-commons/internal/execution/ccconnect"
 	"github.com/wujinhjun/ink-commons/internal/execution/httpagent"
 )
 
-func Discord(t testing.TB, provider string, upstream *http.Client, hook, hookToken, discordToken string) (*httpagent.Executor, error) {
+// New exercises the production HTTP client and server with test-controlled responses.
+func New(t testing.TB, handle httpagent.HandlerFunc, requireACK bool, capabilities ...string) *httpagent.Executor {
 	t.Helper()
-	adapter, err := ccconnect.New(upstream, hook, hookToken, discordToken)
-	if err != nil {
-		return nil, err
-	}
-	server := httptest.NewServer(adapter.Handler(provider, "fixture-token"))
+	const token = "fixture-token"
+	mux := http.NewServeMux()
+	mux.Handle("/v1/execute", httpagent.Handler(token, handle))
+	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	return httpagent.New(server.Client(), server.URL, "fixture-token",
-		[]string{"prepare", "deliver", "wake", "notify", "blocked_notice", "placement", "conversation_context"}, false, true)
+	executor, err := httpagent.New(server.Client(), server.URL+"/v1/execute", token, capabilities, false, requireACK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return executor
 }

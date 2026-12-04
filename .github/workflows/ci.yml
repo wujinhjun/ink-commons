@@ -33,15 +33,14 @@ jobs:
           make lint GOLANGCI_LINT="$(go env GOPATH)/bin/golangci-lint"
       - name: Check sqlc generated code
         run: make sqlc-check
-      - name: Build pure Go daemon and standalone adapters
+      - name: Build pure Go daemon and Webhook adapter
         run: |
           make build
           test "$(bin/ink version)" = "$GITHUB_SHA"
-          test "$(bin/ink-adapter-ccconnect --version)" = "development $GITHUB_SHA"
           test "$(bin/ink-adapter-webhook --version)" = "development $GITHUB_SHA"
       - name: Check supported platforms and core dependencies
         run: |
-          for pkg in ./cmd/ink ./cmd/ink-adapter-ccconnect ./cmd/ink-adapter-webhook ./internal/ink; do
+          for pkg in ./cmd/ink ./cmd/ink-adapter-webhook ./internal/ink; do
             if output=$(GOOS=windows CGO_ENABLED=0 go build "$pkg" 2>&1); then
               echo "Unexpected Windows build success for $pkg"
               exit 1
@@ -53,7 +52,7 @@ jobs:
             esac
           done
           deps=$(go list -deps ./cmd/ink ./internal/ink)
-          if grep -Ei 'ccconnect|/internal/execution/webhook(/|$)' <<< "$deps"; then
+          if grep '/internal/execution/' <<< "$deps" | grep -Ev '/internal/execution/(httpagent|prompt)$'; then
             echo 'Ink core must not import standalone adapter packages'
             exit 1
           fi

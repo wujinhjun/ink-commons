@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -76,14 +78,11 @@ func doctorCommand(options *cliOptions) *cobra.Command {
 		case err != nil:
 			record(doctorCheck{Name: "reviewer_route", Status: "warning", Message: "could not check registered repository routes: " + cliDiagnostic(err)}, nil)
 		default:
-			hasWarning := false
-			for _, repo := range repos {
-				if message := reviewerRouteWarning(repo); message != "" {
-					hasWarning = true
-					record(doctorCheck{Name: "reviewer_route", Status: "warning", Message: repo.Repo + ": " + message}, nil)
-				}
+			warnings := options.reviewerRouteWarnings(cmd.Context(), repos...)
+			for _, message := range warnings {
+				record(doctorCheck{Name: "reviewer_route", Status: "warning", Message: message}, nil)
 			}
-			if !hasWarning {
+			if len(warnings) == 0 {
 				record(doctorCheck{Name: "reviewer_route", Status: "ok"}, nil)
 			}
 		}
@@ -111,23 +110,54 @@ func doctorCommand(options *cliOptions) *cobra.Command {
 	return command
 }
 
-func reviewerRouteWarning(repo ink.Repository) string {
-	if repo.TaskMode != "cooperative" {
-		return ""
+func (options *cliOptions) reviewerRouteWarnings(ctx context.Context, repos ...ink.Repository) []string {
+	var warnings []string
+	var parentless map[string]bool
+	for _, repo := range repos {
+		if repo.TaskMode != "cooperative" {
+			continue
+		}
+		route := repo.ReviewerRoute
+		if route == nil {
+			warnings = append(warnings, repo.Repo+": cooperative repository has no reviewer_route; configure --provider and --target (with --session or --parent if required by the provider), or assign a human reviewer")
+			continue
+		}
+		if strings.TrimSpace(route.Session) != "" || strings.TrimSpace(route.Parent) != "" ||
+			(repo.Review != nil && (repo.Review.ReuseDevelopmentThread || repo.Review.RequireSameChannel)) {
+			continue
+		}
+		if parentless == nil {
+			parentless = options.parentlessReviewerProviders(ctx)
+		}
+		if !parentless[route.Provider] {
+			warnings = append(warnings, repo.Repo+": cooperative reviewer_route has neither session nor parent; use a provider that declares stateless prepare without placement, or specify --session or --parent")
+		}
 	}
-	route := repo.ReviewerRoute
-	if route == nil {
-		return "cooperative repository has no reviewer_route; configure --provider and --target with --parent or --session for automated reviews, or assign a human reviewer"
-	}
-	if strings.TrimSpace(route.Session) == "" && strings.TrimSpace(route.Parent) == "" &&
-		(repo.Review == nil || (!repo.Review.ReuseDevelopmentThread && !repo.Review.RequireSameChannel)) {
-		return "cooperative reviewer_route has neither session nor parent; configure --parent for new reviewer sessions or --session to reuse an existing reviewer session"
-	}
-	return ""
+	return warnings
 }
 
-func printReviewerRouteWarning(repo ink.Repository) {
-	if message := reviewerRouteWarning(repo); message != "" {
-		fmt.Fprintf(os.Stderr, "ink: warning: %s: %s\n", repo.Repo, message)
+func (options *cliOptions) parentlessReviewerProviders(ctx context.Context) map[string]bool {
+	var runtime struct {
+		Providers []struct {
+			Name         string   `json:"name"`
+			Capabilities []string `json:"capabilities"`
+		} `json:"providers"`
+	}
+	parentless := make(map[string]bool)
+	if err := options.request(ctx, http.MethodGet, "/v1/runtime", nil, &runtime); err != nil {
+		return parentless
+	}
+	for _, provider := range runtime.Providers {
+		caps := provider.Capabilities
+		// The dispatcher checks placement before preparing an unresolved route.
+		parentless[provider.Name] = slices.Contains(caps, "prepare") &&
+			slices.Contains(caps, "prepare_stateless") && !slices.Contains(caps, "placement")
+	}
+	return parentless
+}
+
+func (options *cliOptions) printReviewerRouteWarnings(ctx context.Context, repo ink.Repository) {
+	for _, message := range options.reviewerRouteWarnings(ctx, repo) {
+		fmt.Fprintf(os.Stderr, "ink: warning: %s\n", message)
 	}
 }

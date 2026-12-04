@@ -5,7 +5,7 @@ English | [简体中文](README.zh-CN.md)
 **Ink Commons** (`ink`) is a single-host, pure-Go GitHub pull-request orchestrator for human and AI-agent review workflows. It turns GitHub PR snapshots into durable review, rework, notification, and optional auto-merge state—while staying protocol-neutral toward execution runtimes.
 
 - **GitHub PR snapshot as business truth**: Only formal GitHub reviews for the exact `head.sha` and new pushed commits advance workflow `phase`; adapter acceptance or execution success never fakes completion.
-- **Protocol-neutral HTTP adapters**: Connect any agent runtime through [Adapter HTTP v1](docs/adapter-http-v1.md) and named `providers` (including a standalone `cc-connect` adapter in `cmd/ink-adapter-ccconnect` and a zero-dependency demo in `examples/http-executor/`).
+- **Protocol-neutral HTTP adapters**: Connect any agent runtime through [Adapter HTTP v1](docs/adapter-http-v1.md) and named `providers` (including a standalone Webhook adapter in `cmd/ink-adapter-webhook` and a zero-dependency demo in `examples/http-executor/`).
 - **Safe by default**: Persist intent before external side effects (`deliver`, `notify`, `post_approval`, `auto_merge`), isolate `github_reader` and `github_merger` credentials with no implicit fallback to personal `gh` logins, and keep local control on a `0600` Unix socket.
 - **Zero-CGO single binary**: Pure Go (`CGO_ENABLED=0`) backed by SQLite schema v7 (`modernc.org/sqlite`) with bounded per-PR concurrency and Full/Lite Git worktree pools.
 
@@ -32,7 +32,7 @@ cd ink-commons
 make build
 ```
 
-This builds `bin/ink` (the core daemon & CLI) and `bin/ink-adapter-ccconnect` (the optional standalone `cc-connect` adapter).
+This builds `bin/ink` (the core daemon & CLI) and `bin/ink-adapter-webhook` (the optional standalone Webhook adapter).
 
 ### 2. Verify End-to-End Without GitHub Credentials
 
@@ -93,7 +93,7 @@ Run `ink doctor` to check the daemon and surface reviewer route warnings for coo
 | Architecture & dual-layer state machine | [`docs/architecture.md`](docs/architecture.md) |
 | CLI command reference (`--data`, `--json`) | [`docs/cli.md`](docs/cli.md) |
 | Centralized configuration & policy scopes | [`docs/configuration.md`](docs/configuration.md) · [`config.example.json`](config.example.json) · [`config.schema.json`](config.schema.json) |
-| HTTP adapters & `ink-adapter-ccconnect` | [`docs/adapters.md`](docs/adapters.md) · [`docs/adapter-http-v1.md`](docs/adapter-http-v1.md) · [`examples/http-executor/`](examples/http-executor/README.md) |
+| HTTP adapters & `ink-adapter-webhook` | [`docs/adapters.md`](docs/adapters.md) · [`docs/adapter-http-v1.md`](docs/adapter-http-v1.md) · [`examples/http-executor/`](examples/http-executor/README.md) |
 | GitHub credentials, ETag caching & merge strategy | [`docs/github-contracts.md`](docs/github-contracts.md) |
 | Cooperative claim & business handoff | [`docs/handoff.md`](docs/handoff.md) |
 | Execution lifecycle & managed executors | [`docs/execution.md`](docs/execution.md) |

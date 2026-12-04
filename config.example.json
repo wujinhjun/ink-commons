@@ -10,10 +10,11 @@
     "token_env": "INK_GITHUB_MERGER_TOKEN"
   },
   "providers": {
-    "reviews": {
-      "url": "http://127.0.0.1:9191/v1/execute",
+    "webhook": {
+      "url": "http://127.0.0.1:8790/v1/execute",
+      "token_env": "WEBHOOK_ADAPTER_TOKEN",
       "managed": false,
-      "capabilities": ["wake", "notify"],
+      "capabilities": ["prepare", "prepare_stateless", "wake", "notify", "blocked_notice"],
       "require_ack": true
     },
     "automation": {
@@ -27,9 +28,8 @@
     "post_close": null,
     "task_mode": "cooperative",
     "reviewer_route": {
-      "provider": "reviews",
-      "target": "review-project",
-      "session": "review-session"
+      "provider": "webhook",
+      "target": "review-project"
     }
   },
   "repositories": [
@@ -39,9 +39,8 @@
       "human_developer": "developer",
       "task_mode": "cooperative",
       "reviewer_route": {
-        "provider": "reviews",
-        "target": "review-project",
-        "session": "review-session"
+        "provider": "webhook",
+        "target": "review-project"
       },
       "post_approval": {
         "command": ["/usr/local/bin/after-approval", "--notify"],

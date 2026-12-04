@@ -5,7 +5,7 @@
 **Ink Commons（同砚 / `ink`）** 是一个单机、纯 Go 实现的 GitHub Pull Request 协同编排器，服务于人与 AI Agent 共同参与的 PR 开发与审查闭环。它以 GitHub PR 快照为业务真值，持久化审查、返工、通知与可选自动合入状态，同时对执行端协议保持中立。
 
 - **GitHub PR 快照即业务真值**：只有指定 reviewer 对当前 `head.sha` 提交的正式 GitHub review 或新推送的 commit 才会推进业务 `phase`；执行端返回 `accepted` 或运行结束本身不代表业务完成。
-- **协议中立的 HTTP Adapter**：通过 [Adapter HTTP v1](docs/adapter-http-v1.md) 与具名 `providers` 接入任意 Agent 运行时（仓库内置独立入口 `cmd/ink-adapter-ccconnect` 与零外部依赖最小示例 `examples/http-executor/`）。
+- **协议中立的 HTTP Adapter**：通过 [Adapter HTTP v1](docs/adapter-http-v1.md) 与具名 `providers` 接入任意 Agent 运行时（仓库内置独立入口 `cmd/ink-adapter-webhook` 与零外部依赖最小示例 `examples/http-executor/`）。
 - **默认安全克制**：外部副作用前先持久化（`deliver`、`notify`、`post_approval`、`auto_merge`）；`github_reader` 与 `github_merger` 凭据按角色隔离，严禁隐式回退个人 `gh` 登录；本地控制面限定在 `0600` 私有 Unix socket。
 - **纯 Go 单二进制**：`CGO_ENABLED=0` 零 CGO 编译，内置 SQLite schema v7（`modernc.org/sqlite`），支持跨 PR 有界并发、单 PR 严格串行及 Full/Lite Git 工作区池。
 
@@ -32,7 +32,7 @@ cd ink-commons
 make build
 ```
 
-构建产物位于 `bin/ink`（核心 daemon 与 CLI）和 `bin/ink-adapter-ccconnect`（可选独立 `cc-connect` Adapter）。
+构建产物位于 `bin/ink`（核心 daemon 与 CLI）和 `bin/ink-adapter-webhook`（可选独立 Webhook Adapter）。
 
 ### 2. 无需 GitHub 凭据的端到端验证
 
@@ -91,7 +91,7 @@ EOF
 | 系统架构与双层状态机 | [`docs/architecture.md`](docs/architecture.md) |
 | CLI 命令参考（`--data`、`--json`） | [`docs/cli.md`](docs/cli.md) |
 | 中心化配置与策略作用域 | [`docs/configuration.md`](docs/configuration.md) · [`config.example.json`](config.example.json) · [`config.schema.json`](config.schema.json) |
-| HTTP Adapter 与 `ink-adapter-ccconnect` | [`docs/adapters.md`](docs/adapters.md) · [`docs/adapter-http-v1.md`](docs/adapter-http-v1.md) · [`examples/http-executor/`](examples/http-executor/README.md) |
+| HTTP Adapter 与 `ink-adapter-webhook` | [`docs/adapters.md`](docs/adapters.md) · [`docs/adapter-http-v1.md`](docs/adapter-http-v1.md) · [`examples/http-executor/`](examples/http-executor/README.md) |
 | GitHub 凭据隔离、ETag 缓存与合入策略 | [`docs/github-contracts.md`](docs/github-contracts.md) |
 | 主动领取与业务交接（cooperative） | [`docs/handoff.md`](docs/handoff.md) |
 | 执行生命周期与受管执行端 | [`docs/execution.md`](docs/execution.md) |

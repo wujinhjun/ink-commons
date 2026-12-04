@@ -19,7 +19,7 @@ import (
 	"github.com/wujinhjun/ink-commons/internal/execution/httpagent"
 )
 
-func TestHTTPProviderDispatchWithoutCCConnect(t *testing.T) {
+func TestHTTPProviderDispatch(t *testing.T) {
 	ctx := context.Background()
 	sha := strings.Repeat("a", 40)
 	repo := Repository{
@@ -226,41 +226,38 @@ func TestReviewPlacementHonorsExplicitParent(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			var operations []string
-			client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
-				operations = append(operations, r.Method+" "+r.URL.Path)
-				w := httptest.NewRecorder()
-				switch r.Method + " " + r.URL.Path {
-				case "GET /api/v10/channels/123":
+			executor := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (res httpagent.Response, err error) {
+				operations = append(operations, req.Operation)
+				switch req.Operation {
+				case "placement":
+					if req.Task.Source == nil || req.Task.Source.Session != "session:123" {
+						t.Errorf("lost original development source: %+v", req.Task.Source)
+					}
 					if mode == "unreadable source" {
-						reply(w, 404, map[string]string{"error": "deleted source"})
-						break
+						return res, httpagent.Problem(http.StatusNotFound)
 					}
-					reply(w, 200, map[string]any{"id": "123", "type": 11, "parent_id": "77", "name": "Development"})
-				case "GET /api/v10/channels/77":
-					reply(w, 200, map[string]any{"id": "77", "type": 0})
-				case "POST /api/v10/channels/" + parent + "/threads":
-					var body struct {
-						Name string
-						Type int
+					wantParent := ""
+					if mode == "explicit parent" || mode == "repository default" {
+						wantParent = parent
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-						t.Fatal(err)
+					if req.Route.Parent != wantParent {
+						t.Errorf("unexpected requested parent %q, want %q", req.Route.Parent, wantParent)
 					}
-					if !strings.HasPrefix(body.Name, "Review acme/project #3 · ") || body.Type != 11 {
-						t.Fatalf("bad fallback: %+v", body)
+					res.Placement = &execution.ReviewPlacement{Parent: parent, SourceParent: "77"}
+				case "prepare":
+					if req.Route.Parent != parent || req.Allocation == nil || req.Allocation.Parent != parent ||
+						req.Allocation.ID == "" || req.Mode != "create" {
+						t.Errorf("bad allocation request: %+v", req)
 					}
-					reply(w, 201, map[string]string{"id": "99"})
-				case "POST /hook":
-					reply(w, 200, map[string]string{"status": "accepted"})
+					res.Session = "session:99"
+				case "deliver":
+					res.Status = "accepted"
 				default:
-					t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+					t.Errorf("unexpected operation %q", req.Operation)
+					err = httpagent.Problem(http.StatusNotImplemented)
 				}
-				return w.Result(), nil
-			})}
-			executor, err := adaptertest.Discord(t, "chat", client, "http://127.0.0.1:9111/hook", "hook-token", "discord-token")
-			if err != nil {
-				t.Fatal(err)
-			}
+				return res, err
+			}, false, "placement", "prepare", "deliver")
 			repo := Repository{Repo: "acme/project", ReviewerLogin: "reviewer", ReviewerRoute: &execution.Route{Provider: "chat", Target: "reviewer", Parent: "88"}}
 			service, err := newFixtureService(t, Config{Repositories: []Repository{repo}}, filepath.Join(t.TempDir(), stateDatabase), map[string]execution.Executor{"chat": executor})
 			if err != nil {
@@ -280,7 +277,7 @@ func TestReviewPlacementHonorsExplicitParent(t *testing.T) {
 					t.Fatalf("%s: %d %s", action, response.Code, response.Body)
 				}
 			}
-			request("link", `{"route":{"provider":"chat","target":"developer","session":"discord:123"}}`)
+			request("link", `{"route":{"provider":"chat","target":"developer","session":"session:123"}}`)
 			if takeover {
 				request("assign", `{"role":"developer","github_login":"human-dev","human":true}`)
 			}
@@ -304,15 +301,15 @@ func TestReviewPlacementHonorsExplicitParent(t *testing.T) {
 			}
 			work := st.Work["acme/project#3"]
 			if mode == "unreadable source" {
-				if work.Reviewer.Route.Session != "" || !strings.Contains(work.Task.Error, "adapter placement: upstream HTTP 404") || strings.Join(operations, ",") != "GET /api/v10/channels/123" {
+				if work.Reviewer.Route.Session != "" || !strings.Contains(work.Task.Error, "adapter placement: upstream HTTP 404") || strings.Join(operations, ",") != "placement" {
 					t.Fatalf("unreadable source fell back to a different channel: %+v, %v", work.Task, operations)
 				}
 				return
 			}
-			if work.Task.Delivery != "accepted" || work.Reviewer.Route.Session != "discord:99" {
+			if work.Task.Delivery != "accepted" || work.Reviewer.Route.Session != "session:99" {
 				t.Fatalf("dispatch failed: %+v", work.Task)
 			}
-			if strings.Join(operations, ",") != "GET /api/v10/channels/123,GET /api/v10/channels/77,POST /api/v10/channels/"+parent+"/threads,POST /hook" {
+			if strings.Join(operations, ",") != "placement,prepare,deliver" {
 				t.Fatalf("wrong review placement: %v", operations)
 			}
 			if repo.ReviewerRoute.Parent != "88" {
@@ -326,10 +323,10 @@ func TestReviewPlacementHonorsExplicitParent(t *testing.T) {
 }
 
 func TestReviewerAssignmentRejectsMissingSourceBeforeMutation(t *testing.T) {
-	executor, err := adaptertest.Discord(t, "chat", &http.Client{}, "", "", "discord-token")
-	if err != nil {
-		t.Fatal(err)
-	}
+	executor := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (httpagent.Response, error) {
+		t.Errorf("unexpected operation %q", req.Operation)
+		return httpagent.Response{}, httpagent.Problem(http.StatusNotImplemented)
+	}, false, "placement", "prepare", "deliver")
 	repo := Repository{Repo: "acme/project", ReviewerLogin: "default-reviewer", ReviewerRoute: &execution.Route{Provider: "chat", Target: "reviewer", Parent: "88"}, Review: &ReviewFeatures{RequireSameChannel: true}}
 	service, err := newFixtureService(t, Config{Repositories: []Repository{repo}}, filepath.Join(t.TempDir(), stateDatabase), map[string]execution.Executor{"chat": executor})
 	if err != nil {

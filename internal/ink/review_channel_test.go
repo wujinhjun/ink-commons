@@ -5,13 +5,13 @@ package ink
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wujinhjun/ink-commons/internal/execution"
 	"github.com/wujinhjun/ink-commons/internal/execution/adaptertest"
+	"github.com/wujinhjun/ink-commons/internal/execution/httpagent"
 )
 
 func TestRequireSameReviewChannel(t *testing.T) {
@@ -19,55 +19,63 @@ func TestRequireSameReviewChannel(t *testing.T) {
 		name, parent, session, wantSession, wantError string
 		reuse, allocate, disabled, restoreAccess      bool
 	}{
-		{name: "default placement", wantSession: "discord:999", allocate: true},
-		{name: "reuse developer thread", reuse: true, wantSession: "discord:123"},
-		{name: "retry default placement after access restored", wantSession: "discord:999", allocate: true, restoreAccess: true, wantError: "adapter placement: upstream HTTP 403"},
-		{name: "retry thread reuse after access restored", reuse: true, wantSession: "discord:123", restoreAccess: true, wantError: "adapter placement: upstream HTTP 403"},
-		{name: "same parent", parent: "77", wantSession: "discord:999", allocate: true},
-		{name: "same channel session", session: "discord:456:22", wantSession: "discord:456:22"},
+		{name: "default placement", wantSession: "session:999", allocate: true},
+		{name: "reuse developer thread", reuse: true, wantSession: "session:123"},
+		{name: "retry default placement after access restored", wantSession: "session:999", allocate: true, restoreAccess: true, wantError: "adapter placement: upstream HTTP 403"},
+		{name: "retry thread reuse after access restored", reuse: true, wantSession: "session:123", restoreAccess: true, wantError: "adapter placement: upstream HTTP 403"},
+		{name: "same parent", parent: "77", wantSession: "session:999", allocate: true},
+		{name: "same channel session", session: "session:456:22", wantSession: "session:456:22"},
 		{name: "cross-channel parent", parent: "88", wantError: "review and development parents differ"},
-		{name: "cross-channel session", session: "discord:789", wantError: "review and development parents differ"},
-		{name: "destination is unavailable", session: "discord:555", wantError: "adapter placement: upstream HTTP 403"},
-		{name: "disabled permits cross-channel session", session: "discord:789", wantSession: "discord:789", disabled: true},
+		{name: "cross-channel session", session: "session:789", wantError: "review and development parents differ"},
+		{name: "destination is unavailable", session: "session:555", wantError: "adapter placement: upstream HTTP 403"},
+		{name: "disabled permits cross-channel session", session: "session:789", wantSession: "session:789", disabled: true},
 	}
 	for _, mode := range []string{"legacy", "cooperative"} {
 		for _, tc := range cases {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				var allocations, deliveries, sourceReads int
 				sourceReadable := !tc.restoreAccess
-				client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
-					out := httptest.NewRecorder()
-					switch r.Method + " " + r.URL.Path {
-					case "GET /api/v10/channels/123":
+				e := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (res httpagent.Response, err error) {
+					switch req.Operation {
+					case "placement":
 						sourceReads++
-						if sourceReadable {
-							reply(out, 200, map[string]any{"id": "123", "type": 11, "parent_id": "77", "name": "Development"})
-						} else {
-							out.WriteHeader(http.StatusForbidden)
+						if req.Task.Source == nil || req.Task.Source.Session != "session:123" ||
+							req.Route.Session != tc.session || req.Route.Parent != tc.parent ||
+							req.Task.RequireSameChannel != !tc.disabled || req.Task.ReuseDevelopmentThread != tc.reuse {
+							t.Errorf("wrong placement input: %+v, %+v", req.Route, req.Task)
 						}
-					case "GET /api/v10/channels/77":
-						reply(out, 200, map[string]any{"id": "77", "type": 0})
-					case "GET /api/v10/channels/456":
-						reply(out, 200, map[string]any{"id": "456", "type": 11, "parent_id": "77"})
-					case "GET /api/v10/channels/789":
-						reply(out, 200, map[string]any{"id": "789", "type": 11, "parent_id": "88"})
-					case "GET /api/v10/channels/555":
-						out.WriteHeader(http.StatusForbidden)
-					case "POST /api/v10/channels/77/threads":
+						if !sourceReadable || req.Route.Session == "session:555" {
+							return res, httpagent.Problem(http.StatusForbidden)
+						}
+						p := &execution.ReviewPlacement{Parent: req.Route.Parent, SourceParent: "77", Session: req.Route.Session}
+						if p.Parent == "" {
+							p.Parent = "77"
+						}
+						if p.Session == "session:789" {
+							p.Parent = "88"
+						}
+						if tc.reuse {
+							p.Session = "session:123"
+						}
+						res.Placement = p
+					case "prepare":
 						allocations++
-						reply(out, 200, map[string]string{"id": "999"})
-					case "POST /hook":
+						if req.Route.Session != "" || req.Route.Parent != "77" || req.Allocation == nil || req.Mode != "create" {
+							t.Errorf("unexpected allocation request: %+v", req)
+						}
+						res.Session = "session:999"
+					case "wake", "deliver":
 						deliveries++
-						reply(out, 200, map[string]string{"status": "accepted"})
+						if (req.Operation == "wake") != (mode == "cooperative") || req.Route.Session != tc.wantSession {
+							t.Errorf("wrong dispatch request: %+v", req)
+						}
+						res.Status = "accepted"
 					default:
-						t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+						t.Errorf("unexpected operation %q", req.Operation)
+						err = httpagent.Problem(http.StatusNotImplemented)
 					}
-					return out.Result(), nil
-				})}
-				e, err := adaptertest.Discord(t, "chat", client, "http://127.0.0.1:9111/hook", "hook", "discord")
-				if err != nil {
-					t.Fatal(err)
-				}
+					return res, err
+				}, false, "placement", "prepare", "wake", "deliver")
 				route := &execution.Route{Provider: "chat", Target: "reviewer", Parent: tc.parent, Session: tc.session}
 				repo := Repository{
 					Repo: "acme/project", TaskMode: mode, ReviewerLogin: "reviewer",
@@ -87,7 +95,7 @@ func TestRequireSameReviewChannel(t *testing.T) {
 				}
 				seed := &Work{
 					Repo: repo.Repo, Pull: p, Linked: true,
-					Developer: Assignee{Route: &execution.Route{Provider: "chat", Target: "developer", Session: "discord:123"}},
+					Developer: Assignee{Route: &execution.Route{Provider: "chat", Target: "developer", Session: "session:123"}},
 					Reviewer:  Assignee{GitHubLogin: "reviewer", Route: route},
 				}
 				seed.ReviewerOverride = cloneAssignee(seed.Reviewer)

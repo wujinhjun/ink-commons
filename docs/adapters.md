@@ -7,10 +7,10 @@ can point to separate processes and use different credentials:
 ```json
 {
   "providers": {
-    "chat": {
-      "url": "http://127.0.0.1:8788/v1/execute",
-      "token_env": "CHAT_ADAPTER_TOKEN",
-      "capabilities": ["placement", "prepare", "deliver", "wake", "notify", "blocked_notice", "conversation_context"],
+    "webhook": {
+      "url": "http://127.0.0.1:8790/v1/execute",
+      "token_env": "WEBHOOK_ADAPTER_TOKEN",
+      "capabilities": ["prepare", "prepare_stateless", "deliver", "wake", "notify", "blocked_notice"],
       "require_ack": true
     },
     "local-demo": {
@@ -24,8 +24,8 @@ can point to separate processes and use different credentials:
 With an active daemon, select a route using the same name:
 
 ```sh
-ink config set reviewer_route '{"provider":"chat","target":"reviewer-project"}' --repo owner/repo
-ink review --github-login 'reviewer[bot]' --provider chat --target reviewer-project PR_URL
+ink config set reviewer_route '{"provider":"webhook","target":"reviewer-project"}' --repo owner/repo
+ink review --github-login 'reviewer[bot]' --provider webhook --target reviewer-project PR_URL
 ```
 
 Set `task_mode` to `cooperative` for claim-based workflows. Configure `wake`
@@ -33,7 +33,7 @@ on the recipient's provider, or `deliver` for direct execution. Existing
 developer sessions used by the Git hook set `INK_PROVIDER`, `INK_TARGET`
 and `INK_SESSION`. A runtime that supplies its own environment variable names
 can translate them in the launch or hook environment. The claim command in
-a cc-connect wake carries the route flags explicitly.
+a wake request carries the route flags explicitly.
 
 ## Run the Webhook adapter
 
@@ -47,8 +47,8 @@ rejects redirects.
 bin/ink-adapter-webhook --provider webhook --listen 127.0.0.1:8790
 ```
 
-The binary defaults to `127.0.0.1:8788`. Use a separate port when the
-existing adapter already listens there. Match `--provider` to the daemon's
+The binary defaults to `127.0.0.1:8788`. The service templates use
+`127.0.0.1:8790` as shown above. Match `--provider` to the daemon's
 provider name and configure its `url` as `http://127.0.0.1:8790/v1/execute`
 for this example. Set its `token_env` to the name of a daemon environment
 variable with the same value as the adapter's `INK_ADAPTER_TOKEN`. Declare
@@ -60,7 +60,10 @@ With an empty Reviewer `route.session`, `prepare` returns
 `ink-review:<repository>#<pull_number>` without contacting the webhook.
 Re-reviews of that PR reuse the same identifier. Declare both `prepare` and
 `prepare_stateless` to let cooperative wakes retry temporary preparation failures
-within the configured attempt limit. A fixed session can also be
+within the configured attempt limit. For reviewer routes with neither a session
+nor a parent, `ink doctor`, `ink register`, and `ink repo update` check for
+both declarations and require that the provider omit `placement` to recognize
+parentless preparation. A fixed session can also be
 configured directly. Turn off `review.require_same_channel`,
 `review.reuse_development_thread` and `review.context.thread_history` for
 repositories using this provider.
@@ -105,41 +108,6 @@ webhook payload.
 Apply the review checklist for {{.Repository}} to PR #{{.Number}}.
 {{end}}
 ```
-
-## Run the cc-connect adapter
-
-Build and run the independent entry point on Linux or macOS:
-
-```sh
-go build -o ink-adapter-ccconnect ./cmd/ink-adapter-ccconnect
-./ink-adapter-ccconnect --provider chat --listen 127.0.0.1:8788
-```
-
-Inject `INK_ADAPTER_TOKEN` into the adapter process and the same value into
-`CHAT_ADAPTER_TOKEN` in the example Ink daemon. The adapter process also needs
-`INK_CC_CONNECT_URL` (the loopback HTTP webhook) and `INK_CC_CONNECT_TOKEN`
-(the webhook's Bearer token). Give the adapter `INK_DISCORD_TOKEN` for Discord
-placement, creation, history, and blocked notices. Declare only the capabilities
-supported by its credentials and target runtime. Keep the Ink socket and state
-directory under the service UID and keep its claim credentials out of the
-adapter's execution environment.
-
-To send directly to a Craftworks webhook listener, set `INK_CC_CONNECT_URL`
-to its loopback route and use the same Bearer secret on both sides. Set the
-Craftworks route's `type_header` to `X-Ink-Event` and `dedup_header` to
-`X-Ink-Delivery`. Ink reuses a delivery key when the notification or attempt
-ID and the request payload match. Sends without either ID get a fresh key.
-The adapter accepts the legacy `200 {"status":"accepted"}` response and
-Craftworks `202` or `200` receipts with a nonblank string `id`.
-
-`target` is a cc-connect project. `session` uses `discord:CHANNEL_ID` (an
-optional additional `:USER_ID` is preserved), and `parent` is a Discord
-text-channel ID. Without a parent, new review placement follows a linked
-public development thread or text channel. For automatic reuse and history,
-the development source must be a public thread under an ordinary text channel.
-Discord permissions must allow the corresponding API calls. Use
-`require_ack: true` to relay approval and merge receipt instructions through
-cc-connect. Its webhook confirms transport only. Leave `managed` off.
 
 ## Implement an adapter
 

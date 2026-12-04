@@ -103,7 +103,7 @@ func register(options *cliOptions) *cobra.Command {
 			return printJSON(effective)
 		}
 		fmt.Fprintf(os.Stdout, "Registered %s; polling starts on the next daemon cycle.\n", name)
-		printReviewerRouteWarning(effective)
+		options.printReviewerRouteWarnings(cmd.Context(), effective)
 		return nil
 	}
 	return command

@@ -32,7 +32,7 @@ func (e *blockedNoticeExecutor) NotifyTaskBlocked(_ context.Context, route execu
 
 func TestBlockedNoticeRetriesAfterRestart(t *testing.T) {
 	f := newHandoffFixture(t)
-	if _, err := f.s.changeConfig(f.repo.Repo, "task_blocked", jsonValue(TaskBlockedHook{Route: &execution.Route{Provider: "chat", Target: "alerts", Session: "discord:123"}}), false); err != nil {
+	if _, err := f.s.changeConfig(f.repo.Repo, "task_blocked", jsonValue(TaskBlockedHook{Route: &execution.Route{Provider: "chat", Target: "alerts", Session: "session:123"}}), false); err != nil {
 		t.Fatal(err)
 	}
 	task := f.work(t).Task
@@ -41,7 +41,7 @@ func TestBlockedNoticeRetriesAfterRestart(t *testing.T) {
 	f.submit(t, task, claimA, result, 200)
 	f.submit(t, task, claimA, result, 200)
 
-	executor := &blockedNoticeExecutor{err: fmt.Errorf("Discord unavailable")}
+	executor := &blockedNoticeExecutor{err: fmt.Errorf("adapter unavailable")}
 	f.s.providers["chat"] = executor
 	run := func() {
 		t.Helper()
@@ -52,7 +52,7 @@ func TestBlockedNoticeRetriesAfterRestart(t *testing.T) {
 	run()
 	run()
 	n := f.work(t).Task.Handoff.BlockedNotice
-	if n == nil || n.Attempts != 1 || n.Error != "Discord unavailable" || n.RetryAt.IsZero() || executor.calls != 1 {
+	if n == nil || n.Attempts != 1 || n.Error != "adapter unavailable" || n.RetryAt.IsZero() || executor.calls != 1 {
 		t.Fatalf("expected one leased failed attempt, got %+v and %d calls", n, executor.calls)
 	}
 
@@ -75,7 +75,7 @@ func TestBlockedNoticeRetriesAfterRestart(t *testing.T) {
 	run()
 	n = f.work(t).Task.Handoff.BlockedNotice
 	if executor.calls != 2 || n.SentAt.IsZero() || n.Error != "" ||
-		executor.session != "discord:123" || executor.task.TaskID != task.ID || executor.reason != result.Reason {
+		executor.session != "session:123" || executor.task.TaskID != task.ID || executor.reason != result.Reason {
 		t.Fatalf("unexpected delivery: %+v, attempts: %d", n, executor.calls)
 	}
 }
@@ -97,10 +97,10 @@ func TestBlockedNoticeOptInAndDefaultDestination(t *testing.T) {
 		t.Fatal("repeated handoff backfilled a historical notification")
 	}
 	w := f.work(t)
-	w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "discord:456"}
+	w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "session:456"}
 	w.Task.ConfigSnapshot = nil // Historical task without a frozen source.
 	f.s.reserveBlockedNotice(w, w.Task)
-	if n := w.Task.Handoff.BlockedNotice; n == nil || n.Route == nil || n.Route.Session != "discord:456" {
+	if n := w.Task.Handoff.BlockedNotice; n == nil || n.Route == nil || n.Route.Session != "session:456" {
 		t.Fatalf("unexpected default destination: %+v", n)
 	}
 }
@@ -111,15 +111,15 @@ func TestBlockedNoticeKeepsClaimedTaskDestinationAfterDeveloperReassignment(t *t
 		override string
 		want     string
 	}{
-		{"original development conversation", "", "discord:123"},
-		{"explicit channel override", "555", "discord:555"},
+		{"original development conversation", "", "session:123"},
+		{"explicit channel override", "555", "session:555"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newHandoffFixture(t)
 			f.s.providers["chat"] = &blockedNoticeExecutor{}
 			hook := TaskBlockedHook{}
 			if tc.override != "" {
-				hook.Route = &execution.Route{Provider: "chat", Target: "alerts", Session: "discord:" + tc.override}
+				hook.Route = &execution.Route{Provider: "chat", Target: "alerts", Session: "session:" + tc.override}
 			}
 			if _, err := f.s.changeConfig(f.repo.Repo, "task_blocked", jsonValue(hook), false); err != nil {
 				t.Fatal(err)
@@ -136,14 +136,14 @@ func TestBlockedNoticeKeepsClaimedTaskDestinationAfterDeveloperReassignment(t *t
 				}
 			}
 
-			assign("discord:123")
+			assign("session:123")
 			task := f.work(t).Task
 			f.claim(t, task, claimA, 200)
-			assign("discord:999")
+			assign("session:999")
 			w := f.work(t)
-			if w.Developer.Route.Session != "discord:999" || w.Task.ID != task.ID ||
+			if w.Developer.Route.Session != "session:999" || w.Task.ID != task.ID ||
 				w.Task.ConfigSnapshot == nil || w.Task.ConfigSnapshot.Source == nil ||
-				w.Task.ConfigSnapshot.Source.Session != "discord:123" {
+				w.Task.ConfigSnapshot.Source.Session != "session:123" {
 				t.Fatal("expected a reassigned developer and an unchanged reviewer task source")
 			}
 			f.submit(t, task, claimA, HandoffSubmission{

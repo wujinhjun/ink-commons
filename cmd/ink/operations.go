@@ -239,7 +239,7 @@ func repoCommand(options *cliOptions, action string) *cobra.Command {
 			return printJSON(repo)
 		}
 		fmt.Printf("Updated %s.\n", name)
-		printReviewerRouteWarning(repo)
+		options.printReviewerRouteWarnings(cmd.Context(), repo)
 		return nil
 	}
 	return command

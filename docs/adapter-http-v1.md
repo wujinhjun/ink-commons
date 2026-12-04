@@ -14,8 +14,8 @@ object. Ink rejects unknown response fields. An Adapter uses non-2xx for an
 invalid request, unsupported operation or failed operation. Ink reports the
 operation and HTTP status without using the response body as a diagnostic.
 
-The stock cc-connect adapter preserves upstream HTTP 400, 403, 404, 409,
-410 and 429. Ink treats 400, 403, 404, 409 and 410 from `wake` and
+The Webhook adapter preserves upstream HTTP 400, 403, 404, 409, 410, 429 and
+504. Ink treats 400, 403, 404, 409 and 410 from `wake` and
 `notify` as terminal refusals. HTTP 429, server errors and transport
 failures can be retried. A developer wake rejected with 409 or 410 may
 allocate one replacement session through `placement` and `prepare`.
@@ -31,7 +31,7 @@ A route has string `provider`, `target`, optional `parent`, and optional
 | Operation | Additional request fields | Successful response |
 | --- | --- | --- |
 | `placement` | No additional envelope fields. The task supplies the placement policy and development source. | `{"placement":{"parent":"…","source_parent":"…","session":"…"}}`. Return the effective `parent` for a new session, or the authorized existing `session`. Include both parents for same-channel checks. |
-| `prepare` | For placement-aware allocation, `allocation` and `mode` are required. Legacy prepare-only implementations may receive neither. | `{"session":"…"}` |
+| `prepare` | For placement-aware allocation, `allocation` and `mode` are required. Unallocated preparation omits these fields. | `{"session":"…"}` |
 | `deliver` | Task includes the attempt identity. | `{"status":"accepted"}` |
 | `wake` | Task identifies the claim invitation. There is no runtime attempt. | `{"status":"accepted"}` |
 | `notify` | `notification` object and boolean `require_ack` (including when false). The route is the persisted notification destination. | `{"status":"accepted"}` |
@@ -83,7 +83,7 @@ custom template using `route`, `task` or `notification`, `require_ack`,
 `reason`, and `protocol.commands`. Preserve the workflow rules in the
 [Ink workflow skill](../skills/ink-commons-workflow/SKILL.md), including the
 claim gate, exact SHA and assigned GitHub identity, handoff evidence, and
-notification acknowledgement and status rules. The stock cc-connect adapter
+notification acknowledgement and status rules. The Webhook adapter
 renders the same defaults from the structured request via Ink's shared
 builder, including for older requests without `protocol`. The demo accepts
 the optional fields and uses only the data needed to acknowledge delivery.
@@ -110,9 +110,9 @@ explicit reviewer session or parent takes precedence. Ink persists the
 resolved destination before waking or delivering.
 
 A placement-aware `prepare` request includes `allocation` with string `id`,
-string `parent` (equal to `route.parent`), and UTC RFC3339 `reserved_at`. The
-stock adapter also accepts an older persisted `name` instead of `id` for
-finding an allocation reserved before this adapter split. Example:
+string `parent` (equal to `route.parent`), and UTC RFC3339 `reserved_at`. For
+recovery of older reservations, `find` may carry a persisted `name` in place
+of `id`. A modern create request looks like this.
 
 ```json
 {
@@ -206,7 +206,7 @@ that have yet to arrive. Status and stop receipts must authenticate ownership
 and be bound to the original attempt with monotonic sequences. Unknown
 ownership, timeouts and missing records cannot prove termination. Ink keeps
 unresolved attempts blocking replacement until proof or authorized operator
-reconciliation. The stock cc-connect adapter and the demo are unmanaged.
+reconciliation. The Webhook adapter and the demo are unmanaged.
 
 See [adapter setup and development](adapters.md),
 [execution lifecycle](execution.md), and [cooperative handoff](handoff.md).

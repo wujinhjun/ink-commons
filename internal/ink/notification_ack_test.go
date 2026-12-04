@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/wujinhjun/ink-commons/internal/execution/adaptertest"
+	"github.com/wujinhjun/ink-commons/internal/execution/httpagent"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,7 +51,7 @@ func expireNotification(t *testing.T, s *Service, repo Repository, p Pull) {
 	}
 }
 
-// Regression: cc-connect accepts HTTP before discovering that the session is
+// Regression: A provider can accept HTTP before discovering that the session is
 // busy. Transport success must not suppress durable retry after a restart.
 func TestApprovalNotificationAcceptedButDroppedRetriesUntilAgentReceipt(t *testing.T) {
 	e := &notificationExecutor{requireACK: true}
@@ -236,35 +237,30 @@ func TestApprovalNotificationReceiptRejectsInvalidEvents(t *testing.T) {
 	}
 }
 
-// Run the real polling and cc-connect adapter together. The unchanged runtime
-// accepts and discards the first request, then the recipient claims the retry.
-func TestPollCCConnectApprovalBusyDropRecoveredWithoutRuntimeChanges(t *testing.T) {
+// The adapter accepts and discards the first notification, then the
+// recipient acknowledges the same event during delivery of the retry.
+func TestPollRetriesAcceptedNotificationUntilAcknowledged(t *testing.T) {
 	var service *Service
 	var event string
 	var calls atomic.Int32
-	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Prompt string `json:"prompt"`
-		}
-		if r.Header.Get("Authorization") != "Bearer hook-test" || json.NewDecoder(r.Body).Decode(&request) != nil {
-			t.Error("invalid hook request")
-		}
-		if !strings.Contains(request.Prompt, "ink notification ack --event") {
-			t.Error("missing receipt command")
+	executor := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (httpagent.Response, error) {
+		if req.Operation != "notify" || req.RequireACK == nil || !*req.RequireACK ||
+			req.Route.Session != "session:123" || req.Notification == nil || req.Protocol == nil ||
+			req.Protocol.Commands == nil || !strings.Contains(req.Protocol.Commands.ACKCommand, "ink notification ack --event") {
+			t.Errorf("invalid notification: %+v", req)
+			return httpagent.Response{}, httpagent.Problem(http.StatusBadRequest)
 		}
 		if calls.Add(1) == 2 {
+			if req.Notification.EventID != event {
+				t.Errorf("retry changed event ID: %s", req.Notification.EventID)
+			}
 			result := receiptRequest(service, event)
 			if result.Code != 200 || !strings.Contains(result.Body.String(), `"first":true`) {
-				t.Errorf("agent could not claim retry: %s", result.Body)
+				t.Errorf("recipient could not acknowledge retry: %s", result.Body)
 			}
 		}
-		reply(w, 200, map[string]string{"status": "accepted"})
-	}))
-	defer hook.Close()
-	executor, err := adaptertest.Discord(t, "test", hook.Client(), hook.URL, "hook-test", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+		return httpagent.Response{Status: "accepted"}, nil
+	}, true, "notify")
 	s, repo, p, r, _ := notificationFixture(t, executor)
 	service = s
 	st, err := loadFixture(s.store)
@@ -272,7 +268,7 @@ func TestPollCCConnectApprovalBusyDropRecoveredWithoutRuntimeChanges(t *testing.
 		t.Fatal(err)
 	}
 	work := st.Work[key(repo.Repo, p.Number)]
-	work.Developer.Route.Session = "discord:123"
+	work.Developer.Route.Session = "session:123"
 	work.DeveloperOverride = cloneAssignee(work.Developer)
 	if err := saveFixture(s.store, st); err != nil {
 		t.Fatal(err)

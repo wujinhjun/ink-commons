@@ -1,5 +1,11 @@
 # Ink Commons 单实例切换检查清单
 
+## 迁移到 Webhook Adapter
+
+旧版 `ink-adapter-ccconnect` 曾提供与 cc-connect 和 Discord 的桥接，现已退役。将新的 [Webhook Adapter](adapters.md#run-the-webhook-adapter) 配为单独命名的 provider，使用 `INK_WEBHOOK_URL` 和适用的 `INK_WEBHOOK_TOKEN` 配置接收端。先结清旧 provider 的在途任务，或按下文核对并改派现有工作项。通过 Webhook provider 送审时，可使用固定 `session`，也可只配置 `provider` 和 `target`，由 `prepare` 和 `prepare_stateless` 分配每个 PR 的审查会话。
+
+切换的仓库应关闭 `review.require_same_channel`、`review.reuse_development_thread` 和 `review.context.thread_history`。如有显式 `task_blocked.route`，也将其指向可接收阻塞事件的路由。核对开发运行时注入的 `INK_PROVIDER`、`INK_TARGET` 和 `INK_SESSION` 后，用 `ink doctor` 检查配置。迁移完成后可移除旧 provider、服务和专用凭据。
+
 ## 从 SQLite v6 升级到 v7
 
 先停止旧 daemon，并用旧二进制保存 SQLite 快照。将启动配置、配置管理调用和 hook 事件消费者的审批字段改成 `post_approval`。新版 `ink serve` 在持有状态目录锁时自动将 v6 数据库迁到 v7，保留配置 revision、审批去重收据、任务快照、通知和工作区状态。回滚 v6 时使用升级前的备份，按 GitHub 与执行端实际状态核对升级后产生的副作用。
@@ -23,7 +29,7 @@
 ## 重建启动环境
 
 - 为目标服务用户安装 GitHub 客户端或包装器（或配置原生 `github_reader` / `github_merger`），更新 `github_command` 和需要的 `github_merger_command` 绝对路径。配置了 reader 摘要时，用目标可执行文件的已批准摘要更新 `github_command_sha256`。专用 merger 必须设置其已批准的 `github_merger_command_sha256`。使用 GitHub App 时，在目标安装中核对 reader、reviewer 和适用的 merger 身份及对受管仓库的权限。参数与身份模式见 [GitHub CLI 适配](configuration.md#github-cli-适配) 和 [GitHub 凭据与合入契约](github-contracts.md)。
-- 将旧 `cc_connect_url`、`http_provider_url` 和 `http_provider_execution` 转为 [具名 `providers`](adapters.md)。为保留已有路由，可沿用原 provider 名称。旧 cc-connect webhook 配置和 Discord 凭据放入独立 Adapter 环境，daemon 只持有对应的 Adapter Bearer 凭据。旧托管 HTTP 服务需要实现 [只读准入声明](adapter-http-v1.md#managed-admission) 后才能启用 `managed`。
+- 将旧 `cc_connect_url`、`http_provider_url` 和 `http_provider_execution` 转为 [具名 `providers`](adapters.md)。为保留已有路由，可沿用原 provider 名称。daemon 只需持有 Adapter 的入站 Bearer 凭据。旧托管 HTTP 服务需要实现 [只读准入声明](adapter-http-v1.md#managed-admission) 后才能启用 `managed`。
 - 按目标平台准备服务，参见 [systemd 与 launchd 服务模板](../deploy/README.md)。接续既有 PR 时，先准备目标二进制与环境文件，按下节核查后再启动正式服务。
 
 ## 核对运行期配置和在途任务
@@ -56,10 +62,10 @@ ink config list --repo example/project --pr 42 --effective
 2. 用 `ink review` 改派 reviewer，或用工作项 API 的 `assign` 改派 developer。改派会替换该角色的当前待办并保留旧记录，仍在等待交接的任务会继续阻塞后继待办。
 3. 对主动交回为 `blocked` 的旧任务，在核对新指派后，用原凭据执行 `ink task retry` 解除阻塞。已经提交的 GitHub 结果由正式服务恢复轮询后核验。参见 [阻塞和重试](handoff.md#阻塞和重试)。
 
-例如，把 reviewer 改派到已验证的新 cc-connect 项目。替换示例值，并按需用 `--github-command` 指定 reviewer 的客户端。
+例如，把 reviewer 改派到已验证的 Webhook provider 和目标。替换示例值，并按需用 `--github-command` 指定 reviewer 的客户端。
 
 ```sh
-ink review --github-login 'reviewer[bot]' --provider cc-connect --target new-review-project \
+ink review --github-login 'reviewer[bot]' --provider webhook --target new-review-project \
   https://github.com/example/project/pull/42
 ```
 

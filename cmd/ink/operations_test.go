@@ -64,11 +64,22 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 				{"repo":"acme/human","task_mode":"cooperative"},
 				{"repo":"acme/unplaced","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review"}},
 				{"repo":"acme/legacy","task_mode":"legacy"},
+				{"repo":"acme/stateless","task_mode":"cooperative","reviewer_route":{"provider":"stateless","target":"review"}},
+				{"repo":"acme/prepare","task_mode":"cooperative","reviewer_route":{"provider":"prepare","target":"review"}},
+				{"repo":"acme/placement","task_mode":"cooperative","reviewer_route":{"provider":"placement","target":"review"}},
+				{"repo":"acme/missing-provider","task_mode":"cooperative","reviewer_route":{"provider":"missing","target":"review"}},
 				{"repo":"acme/thread","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review"},"review":{"reuse_development_thread":true}},
 				{"repo":"acme/channel","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review"},"review":{"require_same_channel":true}},
 				{"repo":"acme/parent","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review","parent":"channel"}},
 				{"repo":"acme/session","task_mode":"cooperative","reviewer_route":{"provider":"chat","target":"review","session":"thread"}}
 			]`)
+		case "GET /v1/runtime":
+			io.WriteString(w, `{"providers":[
+				{"name":"chat","capabilities":["wake"]},
+				{"name":"stateless","capabilities":["prepare","prepare_stateless","wake"]},
+				{"name":"prepare","capabilities":["prepare","wake"]},
+				{"name":"placement","capabilities":["placement","prepare","wake"]}
+			]}`)
 		case "GET /healthz":
 			io.WriteString(w, `{"status":"ok","revision":"test","gate":"open"}`)
 		case "GET /v1/self-check":
@@ -117,21 +128,29 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 			t.Fatalf("%v returned invalid JSON: %s", tc.args, result)
 		}
 	}
-	// Both endpoints are queried even though configuration is optional.
+	// Doctor checks daemon health and reads provider capabilities for route validation.
 	go func() {
 		expected <- struct{ method, path, key string }{"GET", "/healthz", ""}
 		expected <- struct{ method, path, key string }{"GET", "/v1/self-check", ""}
 		expected <- struct{ method, path, key string }{"GET", "/v1/repositories", ""}
+		expected <- struct{ method, path, key string }{"GET", "/v1/runtime", ""}
 	}()
 	result := captureOperationsOutput(t, []string{"doctor", "--data", dir, "--json"})
 	var doctor struct {
 		OK     bool
 		Checks []doctorCheck
 	}
-	if err := json.Unmarshal(result, &doctor); err != nil || !doctor.OK || len(doctor.Checks) != 6 {
+	wantWarnings := []string{
+		"acme/human: cooperative repository has no reviewer_route",
+		"acme/unplaced: cooperative reviewer_route has neither session nor parent",
+		"acme/prepare: cooperative reviewer_route has neither session nor parent",
+		"acme/placement: cooperative reviewer_route has neither session nor parent",
+		"acme/missing-provider: cooperative reviewer_route has neither session nor parent",
+	}
+	if err := json.Unmarshal(result, &doctor); err != nil || !doctor.OK || len(doctor.Checks) != 4+len(wantWarnings) {
 		t.Fatalf("unexpected doctor report: %s", result)
 	}
-	for i, want := range []string{"acme/human: cooperative repository has no reviewer_route", "acme/unplaced: cooperative reviewer_route has neither session nor parent"} {
+	for i, want := range wantWarnings {
 		check := doctor.Checks[4+i]
 		if check.Name != "reviewer_route" || check.Status != "warning" || !strings.Contains(check.Message, want) || !strings.Contains(check.Message, "--parent") {
 			t.Errorf("unexpected route check: %+v", check)

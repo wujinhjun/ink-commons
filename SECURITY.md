@@ -30,7 +30,7 @@ Please **do not** report security vulnerabilities through public GitHub issues.
 
 Instead, report vulnerabilities privately using [GitHub Security Advisories](https://github.com/wujinhjun/ink-commons/security/advisories/new) for this repository. Include:
 
-1. A description of the vulnerability and affected component(s) (`cmd/ink`, `internal/ink`, `cmd/ink-adapter-ccconnect`, etc.).
+1. A description of the vulnerability and affected component(s) (`cmd/ink`, `internal/ink`, `cmd/ink-adapter-webhook`, etc.).
 2. Reproduction steps or a proof of concept.
 3. Any suggested mitigation or patch, if available.
 
