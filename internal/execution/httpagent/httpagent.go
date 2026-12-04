@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/wujinhjun/ink-commons/internal/execution"
+	"github.com/wujinhjun/ink-commons/internal/execution/prompt"
 )
 
 type Request struct {
@@ -20,6 +21,7 @@ type Request struct {
 	Notification *execution.Notification           `json:"notification,omitempty"`
 	RequireACK   *bool                             `json:"require_ack,omitempty"`
 	Reason       string                            `json:"reason,omitempty"`
+	Protocol     *prompt.Protocol                  `json:"protocol,omitempty"`
 	Before       string                            `json:"before,omitempty"`
 }
 
@@ -148,19 +150,19 @@ func (e *Executor) ReadConversation(ctx context.Context, route execution.Route, 
 }
 
 func (e *Executor) Deliver(ctx context.Context, route execution.Route, task execution.Delivery) error {
-	return e.accept(ctx, Request{Operation: "deliver", Route: route, Task: &task})
+	return e.accept(ctx, Request{Operation: "deliver", Route: route, Task: &task, Protocol: prompt.Deliver(task)})
 }
 
 func (e *Executor) WakeTask(ctx context.Context, route execution.Route, task execution.Delivery) error {
-	return e.accept(ctx, Request{Operation: "wake", Route: route, Task: &task})
+	return e.accept(ctx, Request{Operation: "wake", Route: route, Task: &task, Protocol: prompt.WakeTask(route, task)})
 }
 
 func (e *Executor) Notify(ctx context.Context, route execution.Route, notification execution.Notification, requireACK bool) error {
-	return e.accept(ctx, Request{Operation: "notify", Route: route, Notification: &notification, RequireACK: &requireACK})
+	return e.accept(ctx, Request{Operation: "notify", Route: route, Notification: &notification, RequireACK: &requireACK, Protocol: prompt.Notify(notification, requireACK)})
 }
 
 func (e *Executor) NotifyTaskBlocked(ctx context.Context, route execution.Route, task execution.Delivery, reason string) error {
-	return e.accept(ctx, Request{Operation: "blocked_notice", Route: route, Task: &task, Reason: reason})
+	return e.accept(ctx, Request{Operation: "blocked_notice", Route: route, Task: &task, Reason: reason, Protocol: prompt.BlockedNotice(task, reason)})
 }
 
 func (e *Executor) Status(ctx context.Context, route execution.Route, task execution.Delivery) (execution.Receipt, error) {

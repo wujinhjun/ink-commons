@@ -61,6 +61,44 @@ A receipt has `task_id`, `attempt_id`, positive integer `sequence`, `state`
 and optional RFC3339 timestamps `started_at`, `heartbeat_at` and
 `finished_at`. See [receipt validation and transitions](execution.md).
 
+## Agent protocol guidance
+
+Ink includes an optional `protocol` object on `deliver`, `wake`, `notify`,
+and `blocked_notice`. It contains optional `instructions` (default prompt text)
+and `commands` (named shell command strings). Older senders may omit the
+object. The stock handler rejects unknown fields, including inside
+`protocol` and `commands`. When upgrading a strict v1 receiver, update the
+receiver schema to accept these fields before upgrading the sender.
+
+| Operation | Commands when applicable |
+| --- | --- |
+| `deliver` | `context_command` for a reviewer with a frozen history cutoff. |
+| `wake` | `claim_command`, `status_command`, `submit_command` for the task role, and `blocked_submit_command`. |
+| `notify` | `ack_command` and `status_command` only with `require_ack: true`. |
+| `blocked_notice` | `retry_command` when the task can be retried after resolving its blocker. A notice that calls for reassignment provides binding guidance instead. |
+
+An Adapter or host may relay `protocol.instructions` and append a user or
+host business prompt. It may also ignore the default text and assemble a
+custom template using `route`, `task` or `notification`, `require_ack`,
+`reason`, and `protocol.commands`. Preserve the workflow rules in the
+[Ink workflow skill](../skills/ink-commons-workflow/SKILL.md), including the
+claim gate, exact SHA and assigned GitHub identity, handoff evidence, and
+notification acknowledgement and status rules. The stock cc-connect adapter
+renders the same defaults from the structured request via Ink's shared
+builder, including for older requests without `protocol`. The demo accepts
+the optional fields and uses only the data needed to acknowledge delivery.
+
+Relay commands to the authorized recipient for execution in its own shell.
+Ink quotes values carried in the request. The submit commands also reference
+shell variables for evidence only the recipient can provide. Set
+`request_id` to a stable ID and supply `new_sha` for development,
+`review_id` and `outcome` for review, or `reason` for a blocked handoff.
+Reuse the same request ID and evidence after an ambiguous submission. Reuse
+an explicit `--claim-file` for submit or retry if one was used for claim.
+The blocked notice default display trims the reason to 650 Unicode code
+points plus an ellipsis when truncated. The envelope `reason` carries the
+original text for custom rendering.
+
 ## Placement and allocation
 
 The provider declares its capabilities in Ink configuration. Missing required
