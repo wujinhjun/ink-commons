@@ -15,6 +15,7 @@ import (
 
 	"github.com/wujinhjun/ink-commons/internal/execution"
 	"github.com/wujinhjun/ink-commons/internal/execution/adaptertest"
+	"github.com/wujinhjun/ink-commons/internal/execution/httpagent"
 )
 
 type historyExecutor struct {
@@ -58,7 +59,7 @@ func reviewContextFixture(t *testing.T, enabled bool, e execution.Executor) (*Se
 	t.Cleanup(func() { s.Close() })
 	p := Pull{Number: 42, State: "open", URL: "https://github.com/acme/project/pull/42"}
 	p.Head.SHA = strings.Repeat("a", 40)
-	w := &Work{Repo: repo.Repo, Pull: p, Linked: true, Developer: Assignee{Route: &execution.Route{Provider: "chat", Target: "developer", Session: "discord:123"}}, Reviewer: Assignee{GitHubLogin: "reviewer", Route: repo.ReviewerRoute}}
+	w := &Work{Repo: repo.Repo, Pull: p, Linked: true, Developer: Assignee{Route: &execution.Route{Provider: "chat", Target: "developer", Session: "session:123"}}, Reviewer: Assignee{GitHubLogin: "reviewer", Route: repo.ReviewerRoute}}
 	w.Origin = cloneRoute(w.Developer.Route)
 	st, err := loadFixture(s.store)
 	if err != nil {
@@ -83,38 +84,52 @@ func contextRequest(t *testing.T, s *Service, query string) *httptest.ResponseRe
 
 func TestReviewContextGateSHAAndBoundSource(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		e := &historyExecutor{}
+		var calls int
+		var request httpagent.Request
+		e := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (httpagent.Response, error) {
+			calls++
+			request = req
+			if req.Operation != "conversation_context" {
+				t.Errorf("unexpected operation %q", req.Operation)
+				return httpagent.Response{}, httpagent.Problem(http.StatusNotImplemented)
+			}
+			return httpagent.Response{Conversation: &execution.ConversationPage{
+				TaskID: req.Task.TaskID, SHA: req.Task.SHA, ReviewBefore: req.Task.ContextBefore,
+				Session: req.Route.Session, Before: req.Before,
+				Messages: []execution.ConversationMessage{{ID: "100", Timestamp: "2025-01-01T00:00:00Z", Content: "original user requirement"}},
+			}}, nil
+		}, false, "conversation_context")
 		s, repo, p := reviewContextFixture(t, enabled, e)
-		res := contextRequest(t, s, "sha="+p.Head.SHA+"&session=discord:999")
+		res := contextRequest(t, s, "sha="+p.Head.SHA+"&session=session:999")
 		if !enabled {
-			if res.Code != 403 || e.calls != 0 {
+			if res.Code != 403 || calls != 0 {
 				t.Fatalf("disabled history was read: %d", res.Code)
 			}
 			continue
 		}
-		if res.Code != 200 || e.source.Session != "discord:123" || !strings.Contains(res.Body.String(), "original user requirement") {
+		if res.Code != 200 || request.Route.Session != "session:123" || !strings.Contains(res.Body.String(), "original user requirement") {
 			t.Fatalf("incorrect source/context: %d %s", res.Code, res.Body)
 		}
 		w := notificationWork(t, s, repo, p)
 		want := reviewHistoryBefore(w.Task.CreatedAt)
-		if e.cutoff != want || e.before != "" {
-			t.Fatalf("cutoff %s != %s", e.cutoff, want)
+		if request.Task.ContextBefore != want || request.Before != "" {
+			t.Fatalf("cutoff %s != %s", request.Task.ContextBefore, want)
 		}
 		d := deliveryFor(w, w.Task, "attempt", 1)
 		if d.ContextBefore != want || !d.ReuseDevelopmentThread {
 			t.Fatal("feature/boundary not handed to reviewer")
 		}
-		beforeCalls := e.calls
+		beforeCalls := calls
 		res = contextRequest(t, s, "sha="+strings.Repeat("b", 40))
-		if res.Code != 409 || e.calls != beforeCalls {
+		if res.Code != 409 || calls != beforeCalls {
 			t.Fatal("old SHA could read history")
 		}
 		res = contextRequest(t, s, "sha="+p.Head.SHA+"&before="+strings.Repeat("x", 513))
-		if res.Code != 400 || e.calls != beforeCalls {
+		if res.Code != 400 || calls != beforeCalls {
 			t.Fatal("oversized cursor reached adapter")
 		}
 		res = contextRequest(t, s, "sha="+p.Head.SHA+"&before=101")
-		if res.Code != 200 || e.before != "101" {
+		if res.Code != 200 || request.Before != "101" {
 			t.Fatal("older-page pagination failed")
 		}
 	}
@@ -189,34 +204,30 @@ func TestReviewFeaturesRefreshForNewSHAAndPersistBoundary(t *testing.T) {
 }
 
 func TestDispatchReviewReusesThreadAndProvidesContextCommand(t *testing.T) {
-	var destination map[string]string
-	client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
-		res := httptest.NewRecorder()
-		switch r.URL.Path {
-		case "/api/v10/channels/123":
-			reply(res, 200, map[string]any{"id": "123", "type": 11, "parent_id": "77"})
-		case "/api/v10/channels/77":
-			reply(res, 200, map[string]any{"id": "77", "type": 0})
-		case "/hook":
-			if err := json.NewDecoder(r.Body).Decode(&destination); err != nil {
-				t.Fatal(err)
+	var destination httpagent.Request
+	e := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (httpagent.Response, error) {
+		switch req.Operation {
+		case "placement":
+			if req.Task.Source == nil || req.Task.Source.Session != "session:123" || !req.Task.ReuseDevelopmentThread {
+				t.Errorf("wrong reuse source: %+v", req.Task)
 			}
-			reply(res, 200, map[string]string{"status": "accepted"})
+			return httpagent.Response{Placement: &execution.ReviewPlacement{Session: "session:123", Parent: "77", SourceParent: "77"}}, nil
+		case "deliver":
+			destination = req
+			return httpagent.Response{Status: "accepted"}, nil
 		default:
-			t.Fatalf("unexpected allocation/read %s %s", r.Method, r.URL.Path)
+			t.Errorf("unexpected operation %q", req.Operation)
+			return httpagent.Response{}, httpagent.Problem(http.StatusNotImplemented)
 		}
-		return res.Result(), nil
-	})}
-	e, err := adaptertest.Discord(t, "chat", client, "http://127.0.0.1:9111/hook", "test", "discord-test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, false, "placement", "deliver", "conversation_context")
 	s, repo, p := reviewContextFixture(t, true, e)
 	if err := s.dispatch(context.Background(), repo, p.Number); err != nil {
 		t.Fatal(err)
 	}
 	w := notificationWork(t, s, repo, p)
-	if destination["project"] != "reviewer" || destination["session_key"] != "discord:123" || !strings.Contains(destination["prompt"], "ink context --sha "+p.Head.SHA) || w.Reviewer.Route.Session != "discord:123" || w.Task.Delivery != "accepted" {
+	if destination.Route.Target != "reviewer" || destination.Route.Session != "session:123" ||
+		destination.Protocol == nil || destination.Protocol.Commands == nil ||
+		!strings.Contains(destination.Protocol.Commands.ContextCommand, "ink context --sha "+p.Head.SHA) || w.Reviewer.Route.Session != "session:123" || w.Task.Delivery != "accepted" {
 		t.Fatalf("dispatch: %+v, %+v", destination, w.Task)
 	}
 }
@@ -231,7 +242,7 @@ func TestReviewContextAttemptCannotFollowNewDeveloperSource(t *testing.T) {
 	w := st.Work[key(repo.Repo, p.Number)]
 	request := deliveryFor(w, w.Task, "attempt", 1)
 	w.Task.Runs = []Attempt{{ID: "attempt", State: "accepted", Request: request}}
-	w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "discord:456"}
+	w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "session:456"}
 	if err := saveFixture(s.store, st); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +331,7 @@ func TestAutomaticReviewWithHistoryMissingSourceDoesNotStartAttempt(t *testing.T
 		t.Fatal(err)
 	}
 	work := st.Work[key(repo.Repo, p.Number)]
-	work.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "discord:123"}
+	work.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "session:123"}
 	work.DeveloperOverride = cloneAssignee(work.Developer)
 	if err := saveFixture(s.store, st); err != nil {
 		t.Fatal(err)
@@ -343,25 +354,21 @@ func TestReviewPreparationFailuresDoNotReserveAttempts(t *testing.T) {
 	for _, scenario := range []string{"reuse only missing source", "reuse only same project", "reuse only invalid source", "history with existing session missing source", "history with explicit parent missing source"} {
 		t.Run(scenario, func(t *testing.T) {
 			networkCalls := 0
-			client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+			e := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (httpagent.Response, error) {
 				networkCalls++
-				w := httptest.NewRecorder()
-				switch r.URL.Path {
-				case "/api/v10/channels/123":
-					reply(w, 200, map[string]any{"id": "123", "type": 11, "parent_id": "77"})
-				case "/api/v10/channels/77":
-					reply(w, 200, map[string]any{"id": "77", "type": 0})
-				case "/hook":
-					reply(w, 200, map[string]string{"status": "accepted"})
+				switch req.Operation {
+				case "placement":
+					if req.Task.Source != nil && req.Task.Source.Session == "invalid" {
+						return httpagent.Response{}, httpagent.Problem(http.StatusBadRequest)
+					}
+					return httpagent.Response{Placement: &execution.ReviewPlacement{Session: "session:123", Parent: "77", SourceParent: "77"}}, nil
+				case "deliver":
+					return httpagent.Response{Status: "accepted"}, nil
 				default:
-					t.Fatalf("unexpected preparation I/O: %s", r.URL.Path)
+					t.Errorf("unexpected operation %q", req.Operation)
+					return httpagent.Response{}, httpagent.Problem(http.StatusNotImplemented)
 				}
-				return w.Result(), nil
-			})}
-			e, err := adaptertest.Discord(t, "chat", client, "http://127.0.0.1:9111/hook", "hook", "discord")
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, false, "placement", "deliver", "conversation_context")
 			history := strings.HasPrefix(scenario, "history")
 			s, repo, p := reviewContextFixture(t, history, e)
 			st, _ := loadFixture(s.store)
@@ -376,7 +383,7 @@ func TestReviewPreparationFailuresDoNotReserveAttempts(t *testing.T) {
 				w.Origin = nil
 			}
 			if strings.Contains(scenario, "existing session") {
-				w.Reviewer.Route.Session = "discord:999"
+				w.Reviewer.Route.Session = "session:999"
 			}
 			if strings.Contains(scenario, "explicit parent") {
 				w.Reviewer.Route.Parent = "88"
@@ -390,12 +397,16 @@ func TestReviewPreparationFailuresDoNotReserveAttempts(t *testing.T) {
 				t.Fatal(err)
 			}
 			w = notificationWork(t, s, repo, p)
-			if networkCalls != 0 || len(w.Task.Runs) != 0 || w.Task.Attempts != 0 || w.Task.Delivery != "pending" || w.Workflow.State != "needs_attention" {
-				t.Fatalf("local preparation failure started an attempt: %+v", w.Task)
+			wantPreflightCalls := 0
+			if scenario == "reuse only invalid source" {
+				wantPreflightCalls = 1 // Only the adapter can reject an opaque session.
+			}
+			if networkCalls != wantPreflightCalls || len(w.Task.Runs) != 0 || w.Task.Attempts != 0 || w.Task.Delivery != "pending" || w.Workflow.State != "needs_attention" {
+				t.Fatalf("preparation failure started an attempt: %+v", w.Task)
 			}
 			st, _ = loadFixture(s.store)
 			w = st.Work[key(repo.Repo, p.Number)]
-			w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "discord:123"}
+			w.Developer.Route = &execution.Route{Provider: "chat", Target: "developer", Session: "session:123"}
 			w.Reviewer.Route = &execution.Route{Provider: "chat", Target: "reviewer"}
 			w.ReviewerOverride = cloneAssignee(w.Reviewer)
 			w.DeveloperOverride = cloneAssignee(w.Developer)
@@ -406,7 +417,7 @@ func TestReviewPreparationFailuresDoNotReserveAttempts(t *testing.T) {
 				t.Fatal(err)
 			}
 			w = notificationWork(t, s, repo, p)
-			if networkCalls != 3 || w.Task.Attempts != 1 || w.Task.Delivery != "accepted" {
+			if networkCalls != wantPreflightCalls+2 || w.Task.Attempts != 1 || w.Task.Delivery != "accepted" {
 				t.Fatal("corrected preparation did not start its first attempt")
 			}
 		})
@@ -417,29 +428,33 @@ func TestReuseOnlyExplicitPlacementAllowsMissingDevelopmentSource(t *testing.T) 
 	for _, placement := range []string{"session", "parent"} {
 		t.Run(placement, func(t *testing.T) {
 			calls := 0
-			e, err := adaptertest.Discord(t, "chat", &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+			e := adaptertest.New(t, func(_ context.Context, req httpagent.Request) (httpagent.Response, error) {
 				calls++
-				w := httptest.NewRecorder()
-				switch r.URL.Path {
-				case "/api/v10/channels/88/threads":
-					reply(w, 200, map[string]string{"id": "999"})
-				case "/hook":
-					reply(w, 200, map[string]string{"status": "accepted"})
+				switch req.Operation {
+				case "placement":
+					if req.Route.Parent != "88" || req.Task.Source != nil {
+						t.Errorf("wrong explicit placement: %+v, source %+v", req.Route, req.Task.Source)
+					}
+					return httpagent.Response{Placement: &execution.ReviewPlacement{Parent: "88"}}, nil
+				case "prepare":
+					if req.Route.Parent != "88" || req.Mode != "create" || req.Allocation == nil {
+						t.Errorf("wrong explicit allocation: %+v", req)
+					}
+					return httpagent.Response{Session: "session:999"}, nil
+				case "deliver":
+					return httpagent.Response{Status: "accepted"}, nil
 				default:
-					t.Fatalf("unexpected source lookup for explicit placement: %s", r.URL)
+					t.Errorf("unexpected operation %q", req.Operation)
+					return httpagent.Response{}, httpagent.Problem(http.StatusNotImplemented)
 				}
-				return w.Result(), nil
-			})}, "http://127.0.0.1:9111/hook", "hook", "discord")
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, false, "placement", "prepare", "deliver")
 			s, repo, p := reviewContextFixture(t, false, e)
 			st, _ := loadFixture(s.store)
 			w := st.Work[key(repo.Repo, p.Number)]
 			w.Developer = Assignee{GitHubLogin: "human"}
 			w.Origin = nil
 			if placement == "session" {
-				w.Reviewer.Route.Session = "discord:999"
+				w.Reviewer.Route.Session = "session:999"
 			} else {
 				w.Reviewer.Route.Parent = "88"
 			}
@@ -454,7 +469,7 @@ func TestReuseOnlyExplicitPlacementAllowsMissingDevelopmentSource(t *testing.T) 
 			w = notificationWork(t, s, repo, p)
 			wantCalls := 1
 			if placement == "parent" {
-				wantCalls = 2
+				wantCalls = 3
 			}
 			if calls != wantCalls || w.Task.Attempts != 1 || w.Task.Delivery != "accepted" {
 				t.Fatalf("explicit placement was incorrectly blocked: %+v", w.Task)
@@ -503,7 +518,7 @@ func cooperativeContextFixture(t *testing.T, enabled bool, claim bool) (*Service
 func reassignContextDeveloper(t *testing.T, s *Service) {
 	t.Helper()
 	out := httptest.NewRecorder()
-	s.Handler().ServeHTTP(out, httptest.NewRequest("POST", "/v1/work/acme/project/42/assign", strings.NewReader(`{"role":"developer","github_login":"replacement","route":{"provider":"chat","target":"developer","session":"discord:999"}}`)))
+	s.Handler().ServeHTTP(out, httptest.NewRequest("POST", "/v1/work/acme/project/42/assign", strings.NewReader(`{"role":"developer","github_login":"replacement","route":{"provider":"chat","target":"developer","session":"session:999"}}`)))
 	if out.Code != 200 {
 		t.Fatal(out.Code, out.Body)
 	}
@@ -554,11 +569,11 @@ func TestCooperativeContextKeepsSnapshotSourceAfterDeveloperReassignment(t *test
 					reassignContextDeveloper(t, s)
 				}
 				res := contextRequest(t, s, "sha="+p.Head.SHA)
-				if res.Code != 200 || e.calls != 1 || e.source.Session != "discord:123" {
+				if res.Code != 200 || e.calls != 1 || e.source.Session != "session:123" {
 					t.Fatalf("frozen context changed source: %d %s source=%+v", res.Code, res.Body, e.source)
 				}
 				work := notificationWork(t, s, repo, p)
-				if work.Task.ID != original.ID || work.Developer.Route.Session != "discord:999" || deliveryFor(work, work.Task, "", 0).Source.Session != "discord:123" {
+				if work.Task.ID != original.ID || work.Developer.Route.Session != "session:999" || deliveryFor(work, work.Task, "", 0).Source.Session != "session:123" {
 					t.Fatal("fixture did not preserve the reviewer task and frozen delivery")
 				}
 			})
@@ -585,7 +600,7 @@ func TestCooperativeContextRevalidatesFrozenBindingAfterRead(t *testing.T) {
 				if change == "snapshot-policy" {
 					snapshot.Repository.Review.Context.ThreadHistory = false
 				} else {
-					snapshot.Source.Session = "discord:999"
+					snapshot.Source.Session = "session:999"
 				}
 				if err := saveFixture(s.store, st); err != nil {
 					t.Fatal(err)

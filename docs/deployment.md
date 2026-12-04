@@ -8,14 +8,14 @@ For upgrading an existing instance or moving state between hosts, also review th
 
 ### Option A: Release Archives
 
-Download the `tar.gz` archive and `SHA256SUMS` for your platform from GitHub Releases, verify the checksum, and install `ink` (and optionally `ink-adapter-ccconnect`) to an administrator-controlled directory such as `/usr/local/bin`:
+Download the `tar.gz` archive and `SHA256SUMS` for your platform from GitHub Releases, verify the checksum, and install `ink` (and optionally `ink-adapter-webhook`) to an administrator-controlled directory such as `/usr/local/bin`:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 tar -xzf ink-commons_<version>_<os>_<arch>.tar.gz
 sudo install -m 0755 ink /usr/local/bin/ink
-# Optional: if using the standalone cc-connect adapter
-sudo install -m 0755 ink-adapter-ccconnect /usr/local/bin/ink-adapter-ccconnect
+# Optional: if using the standalone Webhook adapter
+sudo install -m 0755 ink-adapter-webhook /usr/local/bin/ink-adapter-webhook
 ```
 
 ### Option B: Build from Source
@@ -24,7 +24,7 @@ Requires Go 1.23+ and Git:
 
 ```sh
 make build
-# Produces CGO_ENABLED=0 binaries: bin/ink and bin/ink-adapter-ccconnect
+# Produces CGO_ENABLED=0 binaries: bin/ink and bin/ink-adapter-webhook
 ```
 
 Verify the binary revision:
@@ -45,17 +45,17 @@ Run the daemon and any external adapter under **dedicated unprivileged service a
   sudo -u ink ink state init --data /var/lib/ink-commons
   ```
 
-- **Secrets and environment files (`0600`)**: Keep daemon secrets (`github_reader` / `github_merger` PATs, GitHub App `0600` PEM keys, provider Bearer tokens) and adapter secrets (`INK_ADAPTER_TOKEN`, `INK_CC_CONNECT_TOKEN`, `INK_DISCORD_TOKEN`) in separate environment files readable only by the respective service account (or root-owned `0600` for systemd `EnvironmentFile`).
-- **Adapter isolation**: Bind `ink-adapter-ccconnect` to loopback (`127.0.0.1:8788`). Do not grant the adapter access to the daemon state directory, `ink.sock`, or cooperative claim credentials.
+- **Secrets and environment files (`0600`)**: Keep daemon secrets (`github_reader` / `github_merger` PATs, GitHub App `0600` PEM keys, provider Bearer tokens) and adapter secrets (`INK_ADAPTER_TOKEN`, `INK_WEBHOOK_TOKEN`) in separate environment files readable only by the respective service account (or root-owned `0600` for systemd `EnvironmentFile`).
+- **Adapter isolation**: Bind `ink-adapter-webhook` to loopback (`127.0.0.1:8790`). Do not grant the adapter access to the daemon state directory, `ink.sock`, or cooperative claim credentials.
 - **No implicit `gh` fallback**: Configure `github_reader` (and `github_merger` if auto-merge is enabled) explicitly via `token_env`, `app`, or `helper` in `config.json`. See [GitHub credential contracts](github-contracts.md) and [`config.example.json`](../config.example.json).
 
 ## 3. Linux (`systemd`)
 
 Portable unit templates live in [`deploy/systemd/`](../deploy/systemd/) (see also [`deploy/README.md`](../deploy/README.md)).
 
-1. Copy [`deploy/systemd/ink.service`](../deploy/systemd/ink.service) (and optionally [`deploy/systemd/ink-adapter-ccconnect.service`](../deploy/systemd/ink-adapter-ccconnect.service)) to `/etc/systemd/system/`.
+1. Copy [`deploy/systemd/ink.service`](../deploy/systemd/ink.service) (and optionally [`deploy/systemd/ink-adapter-webhook.service`](../deploy/systemd/ink-adapter-webhook.service)) to `/etc/systemd/system/`.
 2. Replace every placeholder (`INK_SERVICE_USER`, `INK_SERVICE_GROUP`, `/path/to/...`, `INK_PROVIDER_NAME`).
-3. Create root-owned `0600` environment files (e.g. `/etc/ink-commons/daemon.env` and `/etc/ink-commons/adapter.env`).
+3. Create root-owned `0600` environment files (e.g. `/etc/ink-commons/daemon.env` and `/etc/ink-commons/adapter-webhook.env`).
 4. Initialize the state directory as the daemon user:
 
    ```sh
@@ -77,7 +77,7 @@ The `systemd` unit enforces `StateDirectoryMode=0700`, `UMask=0077`, `NoNewPrivi
 
 Portable LaunchDaemon templates live in [`deploy/launchd/`](../deploy/launchd/) (see also [`deploy/README.md`](../deploy/README.md)).
 
-1. Copy [`deploy/launchd/org.example.ink.plist`](../deploy/launchd/org.example.ink.plist) (and optionally [`deploy/launchd/org.example.ink-adapter-ccconnect.plist`](../deploy/launchd/org.example.ink-adapter-ccconnect.plist)) to `/Library/LaunchDaemons/` with your service label, owned by `root:wheel` and mode `0644`.
+1. Copy [`deploy/launchd/org.example.ink.plist`](../deploy/launchd/org.example.ink.plist) (and optionally [`deploy/launchd/org.example.ink-adapter-webhook.plist`](../deploy/launchd/org.example.ink-adapter-webhook.plist)) to `/Library/LaunchDaemons/` with your service label, owned by `root:wheel` and mode `0644`.
 2. Replace every placeholder (`INK_SERVICE_USER`, `INK_SERVICE_GROUP`, `/path/to/...`, `INK_PROVIDER_NAME`).
 3. Create the state directory owned by the daemon service user with mode `0700`, and initialize the database as that user:
 

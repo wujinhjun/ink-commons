@@ -40,13 +40,13 @@ func TestNamedAdapterConfigAndRoute(t *testing.T) {
 		t.Fatal("second named adapter is missing")
 	}
 	var route execution.Route
-	if err := json.Unmarshal([]byte(`{"provider":"chat","target":"dev","session":"discord:19"}`), &route); err != nil {
+	if err := json.Unmarshal([]byte(`{"provider":"chat","target":"dev","session":"session:19"}`), &route); err != nil {
 		t.Fatal(err)
 	}
 	getenv := func(name string) string {
-		return map[string]string{"INK_PROVIDER": "chat", "INK_TARGET": "dev", "INK_SESSION": "discord:19"}[name]
+		return map[string]string{"INK_PROVIDER": "chat", "INK_TARGET": "dev", "INK_SESSION": "session:19"}[name]
 	}
-	if route != routeFromEnv(getenv) || route != (execution.Route{Provider: "chat", Target: "dev", Session: "discord:19"}) {
+	if route != routeFromEnv(getenv) || route != (execution.Route{Provider: "chat", Target: "dev", Session: "session:19"}) {
 		t.Fatalf("routing mismatch: %+v", route)
 	}
 }
@@ -99,7 +99,7 @@ func TestExecutionConfigRequiresExplicitMonitoring(t *testing.T) {
 		}
 	}
 	for _, extra := range []string{
-		`"cc_connect_url":"http://localhost:8788",`, `"http_provider_url":"http://localhost:8788",`, `"http_provider_execution":true,`,
+		`"http_provider_url":"http://localhost:8788",`, `"http_provider_execution":true,`,
 		`"providers":{"worker":{"url":"http://127.0.0.1:9999","managed":true,"capabilities":["deliver","status"]}},`,
 		`"execution":{"ack_seconds":-1},`, `"execution":{"max_attempts":101},`,
 	} {

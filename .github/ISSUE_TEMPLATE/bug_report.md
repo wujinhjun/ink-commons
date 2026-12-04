@@ -15,7 +15,7 @@ A clear and concise description of the bug.
 - **OS & Arch**: (e.g., Linux amd64, macOS arm64)
 - **Ink version / revision**: (output of `ink version --json`)
 - **Go version** (if built from source):
-- **Adapter(s) used**: (e.g., `examples/http-executor`, `ink-adapter-ccconnect`, custom)
+- **Adapter(s) used**: (e.g., `examples/http-executor`, `ink-adapter-webhook`, custom)
 
 ## Steps to Reproduce
 

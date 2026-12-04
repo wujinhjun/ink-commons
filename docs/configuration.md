@@ -58,7 +58,7 @@ daemon 静态配置中的 `log_level` 设置最低日志级别，默认 `info`�
 ```sh
 ink config set reviewer_login 'reviewer[bot]' --global
 ink config set reviewer_command reviewer-cli --global
-ink config set reviewer_route '{"provider":"cc-connect","target":"reviewer-project","parent":"review-channel"}' --global
+ink config set reviewer_route '{"provider":"webhook","target":"reviewer-project"}' --global
 ink register owner/repository
 
 ink config list --global
@@ -82,7 +82,7 @@ ink config unset post_close --repo owner/repository
 
 注册只存传入的覆盖项，不展开全局默认值。对已注册仓库不带覆盖项再次 register 返回当前配置；完全相同的显式覆盖项重复注册是幂等的。冲突不会覆盖已有配置，应通过 set/unset 管理。显式值即使与当前全局值相等也会保留，直到 unset。用 `ink repo update --values JSON` 一次提交多个仓库覆盖项。
 
-新注册时显式指定 reviewer command 需要生效的 `reviewer_route`，可在注册时提供或继承全局默认值。纯人工审查可只指定登录名。对合作式仓库，`ink doctor` 会检查路由和会话位置，提示补充 `--parent` 或 `--session`。
+新注册时显式指定 reviewer command 需要生效的 `reviewer_route`，可在注册时提供或继承全局默认值。纯人工审查可只指定登录名。对合作式仓库，`ink doctor` 会检查审查路由及 provider 声明的能力。示例中的 Webhook provider 声明 `prepare` 和 `prepare_stateless` 后即可按 PR 分配会话。
 
 ## API 与写入一致性
 

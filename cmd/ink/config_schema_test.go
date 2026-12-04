@@ -12,6 +12,7 @@ import (
 )
 
 func TestExampleConfigMatchesSchemaAndLoads(t *testing.T) {
+	t.Setenv("WEBHOOK_ADAPTER_TOKEN", "example-token")
 	path := filepath.Join("..", "..", "config.example.json")
 	data, err := os.ReadFile(path)
 	if err != nil {

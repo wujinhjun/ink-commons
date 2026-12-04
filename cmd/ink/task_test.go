@@ -25,7 +25,7 @@ func TestTaskCLIUsesDurablePrivateCredentialAndIdempotentSubmission(t *testing.T
 	t.Setenv("INK_DATA_DIR", dir)
 	t.Setenv("INK_PROVIDER", "chat")
 	t.Setenv("INK_TARGET", "developer")
-	t.Setenv("INK_SESSION", "discord:123")
+	t.Setenv("INK_SESSION", "session:123")
 	ln, err := net.Listen("unix", filepath.Join(dir, "ink.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -194,13 +194,13 @@ func TestTaskClaimExplicitRouteWithoutEnvironment(t *testing.T) {
 	id := uuid.NewString()
 	if err := run([]string{"task",
 		"claim", "--task", id,
-		"--provider", " chat ", "--target", " review-project ", "--session", " discord:123 ",
+		"--provider", " chat ", "--target", " review-project ", "--session", " session:123 ",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	claim := <-requests
 	route, ok := claim["route"].(map[string]any)
-	if !ok || route["provider"] != " chat " || route["target"] != " review-project " || route["session"] != " discord:123 " {
+	if !ok || route["provider"] != " chat " || route["target"] != " review-project " || route["session"] != " session:123 " {
 		t.Fatalf("explicit claim route not sent: %#v", claim["route"])
 	}
 
@@ -212,7 +212,7 @@ func TestTaskClaimExplicitRouteWithoutEnvironment(t *testing.T) {
 	}
 	submitted := <-requests
 	route, ok = submitted["route"].(map[string]any)
-	if !ok || route["target"] != " review-project " || route["session"] != " discord:123 " {
+	if !ok || route["target"] != " review-project " || route["session"] != " session:123 " {
 		t.Fatalf("submit lost the explicit claim route: %#v", submitted["route"])
 	}
 
@@ -230,7 +230,7 @@ func TestTaskClaimRecoversFromRejectedEnvironmentRoute(t *testing.T) {
 	t.Setenv("INK_DATA_DIR", dir)
 	t.Setenv("INK_PROVIDER", "chat")
 	t.Setenv("INK_TARGET", "wrong-project")
-	t.Setenv("INK_SESSION", "discord:999")
+	t.Setenv("INK_SESSION", "session:999")
 	ln, err := net.Listen("unix", filepath.Join(dir, "ink.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -270,13 +270,13 @@ func TestTaskClaimRecoversFromRejectedEnvironmentRoute(t *testing.T) {
 
 	if err := run([]string{"task",
 		"claim", "--task", id,
-		"--provider", "chat", "--target", "correct-project", "--session", "discord:123",
+		"--provider", "chat", "--target", "correct-project", "--session", "session:123",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	second := <-requests
 	secondRoute, _ := second["route"].(map[string]any)
-	if second["token"] != first["token"] || secondRoute["target"] != "correct-project" || secondRoute["session"] != "discord:123" {
+	if second["token"] != first["token"] || secondRoute["target"] != "correct-project" || secondRoute["session"] != "session:123" {
 		t.Fatalf("corrected claim did not reuse the credential: first=%#v second=%#v", first, second)
 	}
 	credential, err = readTaskCredential(filepath.Join(dir, "claims", id+".json"))
@@ -320,7 +320,7 @@ func TestTaskClaimReplacesLegacyCredentialRoute(t *testing.T) {
 	credential := taskCredential{
 		TaskID: id,
 		Token:  token,
-		Route:  &execution.Route{Provider: "chat", Target: "old-target", Session: "discord:999"},
+		Route:  &execution.Route{Provider: "chat", Target: "old-target", Session: "session:999"},
 	}
 	data, _ := json.Marshal(credential)
 	path := filepath.Join(claims, id+".json")
@@ -329,13 +329,13 @@ func TestTaskClaimReplacesLegacyCredentialRoute(t *testing.T) {
 	}
 	if err := run([]string{"task",
 		"claim", "--task", id, "--replace-route",
-		"--provider", "chat", "--target", "new-target", "--session", "discord:123",
+		"--provider", "chat", "--target", "new-target", "--session", "session:123",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	request := <-requests
 	route, _ := request["route"].(map[string]any)
-	if request["token"] != token || route["target"] != "new-target" || route["session"] != "discord:123" {
+	if request["token"] != token || route["target"] != "new-target" || route["session"] != "session:123" {
 		t.Fatalf("legacy credential was not replaced: %#v", request)
 	}
 	credential, err = readTaskCredential(path)
@@ -355,7 +355,7 @@ func TestTaskRejectionIsBoundToTheAttempt(t *testing.T) {
 	credential := taskCredential{
 		TaskID:    id,
 		Token:     token,
-		Route:     &execution.Route{Provider: "chat", Target: "target", Session: "discord:123"},
+		Route:     &execution.Route{Provider: "chat", Target: "target", Session: "session:123"},
 		AttemptID: "current",
 	}
 	data, _ := json.Marshal(credential)

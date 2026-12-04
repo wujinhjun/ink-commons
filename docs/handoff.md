@@ -1,22 +1,22 @@
 # Ink 主动领取与交接
 
-本模式让 ink 持久化任务、控制领取和业务交接。cc-connect 继续承载会话和唤醒通知；不要求修改 cc-connect，不要求切换 Codex app-server，也不依赖 Pi/Codex 原生队列。默认维持原有执行模式。
+在 cooperative 模式下，Ink 持久化任务并控制领取和交接。声明 `wake` 能力的 Adapter 向 Agent 运行时发送唤醒通知。
 
 ## 启用范围
 
 用 `ink config set task_mode cooperative --repo owner/repository` 设置中心仓库策略，或注册时使用：
 
 ```sh
-ink register --task-mode cooperative --github-login REVIEWER --provider PROVIDER --target REVIEW_PROJECT --parent REVIEW_CHANNEL owner/repository
+ink register --task-mode cooperative --github-login REVIEWER --provider webhook --target REVIEW_PROJECT owner/repository
 ```
 
-注册时指定 `--github-command` 需提供或继承 reviewer route。自动分配通常需要 `--parent`，也可绑定 `--session`。启用复用开发线程或要求同频道的策略也可提供位置。`ink doctor` 会提示缺少路由或位置的合作式仓库。
+注册时指定 `--github-command` 需提供或继承 reviewer route。示例使用声明了 `prepare` 和 `prepare_stateless` 的 Webhook provider，按 PR 分配 reviewer 会话。也可用 `--session` 绑定已有会话，或用支持 `placement` 的 Adapter 和 `--parent` 指定分配位置。
 
 也可用 `ink config set task_mode cooperative --global` 设置动态继承的全局默认值。显式 `legacy` 覆盖全局值，unset 恢复继承。运行期改配无需重启；旧 JSON 仅用于首次迁移，详见 [中心化配置](configuration.md)。
 
 开关影响尚未首次派发的新任务；已派发任务的模式及负责人快照不被改写。旧任务和历史 `unknown` 仍按原执行确认规则处理，不能通过打开开关或普通 `retry` 绕过。首次启用应在工作空闲、旧任务已完成核验/恢复后进行。关闭开关也不会撤销已经领取的 cooperative 任务，仍需交接。旧交接完成后，新一轮 legacy 审批恢复 legacy 行为，不会被已完成的 cooperative 历史永久阻塞。
 
-所有在静态 `providers` 中声明了 `wake` 能力的 HTTP Adapter（包括独立入口 `ink-adapter-ccconnect`）均可发送唤醒通知。未声明 `wake` 能力的 provider 不会退回直接执行，会在 API 中显示不支持唤醒；也可通过本机 CLI 人工领取。Agent 必须能访问同一个私有 Unix socket。
+所有在静态 `providers` 中声明了 `wake` 能力的 HTTP Adapter（包括独立入口 `ink-adapter-webhook`）均可发送唤醒通知。未声明 `wake` 能力的 provider 不会退回直接执行，会在 API 中显示不支持唤醒；也可通过本机 CLI 人工领取。Agent 必须能访问同一个私有 Unix socket。
 
 ## 三种信息分别保存
 
@@ -26,21 +26,21 @@ ink register --task-mode cooperative --github-login REVIEWER --provider PROVIDER
 
 任务 UUID 是该次领取的 generation。主动 blocked 后显式 retry 生成新 UUID；旧 credential 不能完成新任务。此模式不创建执行 `runs`，也不把业务交接伪装成 executor 的 `succeeded/stopped` 回执。
 
-### Discord 审查线程分配
+### 审查会话分配
 
-同砚在发送建帖请求前保存分配时间、目标频道与带任务标识的线程标题。查询开发会话遇到暂时的网络错误会退避重试。建帖结果不明时，同砚会查询同一频道的活跃和已归档公开线程，按标题、父频道及创建 bot 匹配。归档查询扫到分配时间前五分钟时结束，给时钟偏差留出余量。唯一匹配时保存该线程并继续唤醒。查询需要 bot 能读取目标频道及其公开归档线程。
+Webhook Adapter 的 `prepare` 为每个 PR 计算稳定的会话标识 `ink-review:<repository>#<pull_number>`。同一 PR 的多轮审查复用该标识。对于实现 `placement` 的自定义 Adapter，Ink 会在发送 `prepare` 的 `create` 请求前保存分配 ID、父位置和预留时间。如果创建结果未确认，Ink 使用原记录发送只读 `find` 请求，并在 Adapter 返回唯一会话后保存该会话、继续唤醒。
 
 可通过工作项状态或 `ink task status --task TASK_UUID` 检查以下进度：
 
 - `task.handoff.wake.preparation = prepared` 表示已保存目标会话。
-- `task.handoff.wake.accepted_at` 表示 cc-connect 最近一次受理唤醒的时间。
+- `task.handoff.wake.accepted_at` 表示 Adapter 最近一次受理唤醒的时间。
 - `task.handoff.claimed_at` 表示 reviewer 已领取任务。
 
-初次请求错误保存在 `task.handoff.wake.allocation_error`，最近的失败显示在 `task.handoff.wake.error`。连续六次查询仍无法确认唯一线程、Discord 明确拒绝创建，或旧任务缺少分配记录时，先核实 Discord 端的线程，再用以下命令绑定会话。结果不明期间，同砚只查询已有线程。
+初次请求错误保存在 `task.handoff.wake.allocation_error`，最近的失败显示在 `task.handoff.wake.error`。连续六次查询仍无法确认唯一会话，或旧任务缺少分配记录时，先在运行时核实会话，再用以下命令绑定。
 
 ```sh
 ink review --github-login LOGIN --provider PROVIDER --target PROJECT \
-  --session discord:THREAD_ID PR_URL
+  --session SESSION_ID PR_URL
 ```
 
 如果审查者配置了专用的 GitHub 命令，同时传入 `--github-command COMMAND`。
@@ -59,7 +59,7 @@ ink review --github-login LOGIN --provider PROVIDER --target PROJECT \
 ink task claim --task TASK_UUID
 ```
 
-wake 会给出带路由的完整命令，例如 `--provider cc-connect --target PROJECT --session discord:THREAD`。显式路由必须三项齐全。省略身份参数时，Ink 从 `INK_PROVIDER` / `INK_TARGET` / `INK_SESSION` 读取当前会话路由。人类任务使用 `--github-login ASSIGNED_LOGIN`，与显式路由参数互斥。claim 将身份保存到私有 credential，后续 submit 和 retry 直接复用。
+wake 会给出带路由的完整命令，例如 `--provider webhook --target PROJECT --session SESSION_ID`。显式路由必须三项齐全。省略身份参数时，Ink 从 `INK_PROVIDER` / `INK_TARGET` / `INK_SESSION` 读取当前会话路由。人类任务使用 `--github-login ASSIGNED_LOGIN`，与显式路由参数互斥。claim 将身份保存到私有 credential，后续 submit 和 retry 直接复用。
 
 如果旧版 CLI 在一次已确认的 HTTP 403 后留下了 credential（旧文件没有 `rejected` 或 `attempt_id`），不要删除文件。用同一个 `--task` 和同一个 `--claim-file` 重新 claim，并加 `--replace-route --provider ... --target ... --session ...`；CLI 保留原 token、替换路由，后续 submit 继续使用这个文件。只在确认收到 403 后使用；网络结果不明时保留原 credential 并原样重试，不能删除或重建。
 
@@ -154,16 +154,16 @@ ink task retry --task TASK_UUID
 
 ~~~sh
 ink config set task_blocked '{}' --repo owner/repository
-ink config set task_blocked '{"route":{"provider":"chat","target":"alerts","session":"discord:123456789012345678"}}' --repo owner/repository
+ink config set task_blocked '{"route":{"provider":"webhook","target":"alerts","session":"alert-session"}}' --repo owner/repository
 ink config set task_blocked null --repo owner/repository
 ~~~
 
-目标 Provider 需具备 `blocked_notice` 能力。cc-connect Adapter 使用其 Discord Bot 身份在目标会话发消息。消息包含 PR、提交 SHA、任务 ID、阻塞原因和手动重试命令。通知不唤醒 Agent，也不重派任务。
+目标 Provider 需具备 `blocked_notice` 能力。Webhook Adapter 会发送 `ink-commons:task-blocked` 事件，由接收端负责提醒。事件包含 PR、提交 SHA、任务 ID、阻塞原因和适用的恢复指令。
 
-同砚在首次接受 blocked 交接时持久化通知和目标。重复提交不会创建新通知，启用配置也不会回填历史阻塞。投递失败由 daemon 在后续轮询退避重试，任务状态中的 blocked_notice 显示尝试次数、下次重试时间或发送结果。Discord 通过任务级固定 nonce 在其去重窗口内合并请求结果不明时的重复发送。如果响应丢失且重试超出 Discord 的去重窗口，仍可能收到重复消息。
+同砚在首次接受 blocked 交接时持久化通知和目标。重复提交不会创建新通知，启用配置也不会回填历史阻塞。投递失败由 daemon 在后续轮询退避重试，任务状态中的 blocked_notice 显示尝试次数、下次重试时间或发送结果。Webhook Adapter 提供稳定的 `X-Ink-Delivery` 键，接收端可据此合并同一载荷的重试。
 
 ### 唤醒重试与改派
 
-未领取任务的自动唤醒上限取自任务快照的 `execution.max_attempts`（默认 3），重启后沿用计数。最后一次唤醒的领取窗口结束后，仍未领取的任务会产生 `task_wake_exhausted`。上游 HTTP 400、403、404、409、410 会立刻停止继续向当前会话发送。Developer 的现有会话收到 409 或 410 且 Adapter 支持 placement 和 prepare 时，Ink 可在同一父频道分配一次 `Dev <repo> #<number>` 新帖，并预留一次额外唤醒机会。Reviewer 仍可从原始开发会话读取审查上下文。
+未领取任务的自动唤醒上限取自任务快照的 `execution.max_attempts`（默认 3），重启后沿用计数。最后一次唤醒的领取窗口结束后，仍未领取的任务会产生 `task_wake_exhausted`。上游 HTTP 400、403、404、409、410 会立刻停止继续向当前会话发送。Developer 的现有会话收到 409 或 410 且自定义 Adapter 支持 `placement` 和 `prepare` 时，Ink 可在同一父位置分配一次替代会话，并预留一次额外唤醒机会。Webhook Adapter 的无状态准备适用于 reviewer，会话拒绝后可按下文重新绑定开发会话。
 
 无法自动恢复的拒绝会产生 `task_wake_rejected`。配置了 `task_blocked` 时，Ink 会发送停止唤醒的告警。可用 `ink work assign --role developer --provider ... --target ... --session ... PR_URL` 绑定可用会话。若要分配新会话，可省略 `--session`，并按需指定 `--parent`。

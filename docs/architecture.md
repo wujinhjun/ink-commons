@@ -26,12 +26,12 @@ flowchart LR
 
 | Component | Package / Entry Point | Responsibility |
 | --- | --- | --- |
-| Core CLI & daemon | `cmd/ink/` | Cobra CLI, static config loader (`config.schema.json`), provider admission, daemon startup. Zero dependency on `ccconnect`. |
+| Core CLI & daemon | `cmd/ink/` | Cobra CLI, static config loader (`config.schema.json`), provider admission, daemon startup. Uses Adapter HTTP v1 for external runtimes. |
 | Orchestration core | `internal/ink/` | Bounded GitHub polling, dual-layer state derivation, cooperative handoff, notification ACK, SHA-locked auto-merge, workspace pool, local Unix socket API, SQLite v7 store. |
 | Execution boundary | `internal/execution/` | Protocol-neutral `Executor` and optional capability interfaces (`PlacementResolver`, `ConversationAllocator`, `TaskWaker`, `Notifier`, `TaskBlockedNotifier`, `ConversationReader`, `Monitor`). |
 | HTTP adapter client | `internal/execution/httpagent/` | Adapter HTTP v1 client (1 MiB limits, no redirects, `DisallowUnknownFields`, startup admission GET for `managed: true`). |
 | Internal executor ledger | `internal/execution/ledger/` | SQLite admission/ownership ledger for durable executors (internal to the module in v0.1). |
-| Standalone cc-connect adapter | `cmd/ink-adapter-ccconnect/`, `internal/execution/ccconnect/` | Out-of-process HTTP adapter bridging cc-connect webhooks and Discord thread placement/context. |
+| Webhook adapter | `cmd/ink-adapter-webhook/`, `internal/execution/webhook/` | Standalone Adapter HTTP v1 process that prepares deterministic reviewer sessions and forwards events to a webhook receiver. |
 | Git workspace helper | `internal/workspace/` | Local Git worktree inspection and Full/Lite slot management against mounted local clones. |
 
 ## Dual-Layer State Machine

@@ -18,7 +18,7 @@ make build
 make test-race vet lint sqlc-check
 ```
 
-- `make build`: Builds `bin/ink` and `bin/ink-adapter-ccconnect` with `CGO_ENABLED=0`.
+- `make build`: Builds `bin/ink` and `bin/ink-adapter-webhook` with `CGO_ENABLED=0`.
 - `make test-race`: Runs all unit and integration tests with the race detector (`go test -race -count=1 ./...`).
 - `make vet`: Runs `go vet ./...`.
 - `make lint`: Runs `golangci-lint run` using `.golangci.yml`.
@@ -34,7 +34,7 @@ make test-race vet lint sqlc-check
 
 ## Architectural Guardrails
 
-- **Core remains protocol-neutral**: `cmd/ink` and `internal/ink` must never import `internal/execution/ccconnect` or runtime-specific chat SDKs (enforced by CI). Keep runtime-specific adapters in separate binaries or external repositories implementing [Adapter HTTP v1](docs/adapter-http-v1.md).
+- **Core remains protocol-neutral**: `cmd/ink` and `internal/ink` must never import standalone adapter implementations or runtime-specific SDKs (enforced by CI). Keep runtime-specific adapters in separate binaries or external repositories implementing [Adapter HTTP v1](docs/adapter-http-v1.md).
 - **GitHub PR snapshot is the business source of truth**: Execution acceptance or completion alone must never advance business `phase`.
 - **Persist before external side effects**: Reserve deliveries, approval hooks, notifications, session allocations, and merge intents in SQLite before making external calls.
 - **No personal data or secrets**: Use placeholder identities (`owner/repo`, `reviewer-bot`, `example/project`) in tests, docs, and examples.

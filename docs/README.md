@@ -12,7 +12,7 @@ Welcome to the Ink Commons documentation index. For a 5-minute quickstart, see [
 
 ## Protocol, Credentials & Adapters
 
-- [Configure and Run HTTP Adapters](adapters.md): Multi-provider `providers` map, running `ink-adapter-ccconnect`, and implementing custom adapters.
+- [Configure and Run HTTP Adapters](adapters.md): Multi-provider `providers` map, running `ink-adapter-webhook`, and implementing custom adapters.
 - [Adapter HTTP v1 Wire Contract](adapter-http-v1.md): Request/response schemas, capability declarations, placement/allocation recovery, conversation context, and `managed: true` admission.
 - [Minimal HTTP Executor Example](../examples/http-executor/README.md): Standard-library reference adapter (`prepare` + `deliver`) and zero-credential end-to-end test.
 - [GitHub Credential & Merge Contracts](github-contracts.md): Role-isolated `TokenProvider` (`github_reader` / `github_merger`), `MergeStrategy` / `Merger`, and scoped paginated `ETag` caching.

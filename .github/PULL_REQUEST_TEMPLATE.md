@@ -18,5 +18,5 @@ Closes #
 ## Security & Privacy Checklist
 
 - [ ] No secrets, tokens, private keys, or personal identifiers/paths added
-- [ ] Core (`cmd/ink`, `internal/ink`) does not import `internal/execution/ccconnect`
+- [ ] Core (`cmd/ink`, `internal/ink`) uses Adapter HTTP v1 for external runtimes and keeps standalone adapter implementations outside core
 - [ ] External side effects remain persisted before execution and respect existing trust boundaries
