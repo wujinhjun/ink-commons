@@ -39,9 +39,10 @@ a wake request carries the route flags explicitly.
 
 Build the standalone process with `make build` on Linux or macOS. Configure
 `INK_ADAPTER_TOKEN` for inbound requests and `INK_WEBHOOK_URL` for the receiving
-webhook. The endpoint must use loopback HTTP or HTTPS with `INK_WEBHOOK_TOKEN`.
-The adapter sends the outbound token as a Bearer token when configured and
-rejects redirects.
+webhook. Loopback HTTP may omit outbound authentication. HTTPS requires at
+least one of `INK_WEBHOOK_TOKEN` (Bearer token) and `INK_WEBHOOK_SECRET` (HMAC
+signing key). Both can be configured together. The adapter rejects redirects
+and URLs with query parameters or embedded credentials.
 
 ```sh
 bin/ink-adapter-webhook --provider webhook --listen 127.0.0.1:8790
@@ -56,8 +57,8 @@ variable with the same value as the adapter's `INK_ADAPTER_TOKEN`. Declare
 use. Leave `managed` off. Use `require_ack: true` if the notification recipient
 will acknowledge events through Ink.
 
-With an empty Reviewer `route.session`, `prepare` returns
-`ink-review:<repository>#<pull_number>` without contacting the webhook.
+With an empty reviewer `route.session`, `prepare` computes the deterministic
+PR session identifier `ink-review:<repository>#<pull_number>` locally.
 Re-reviews of that PR reuse the same identifier. Declare both `prepare` and
 `prepare_stateless` to let cooperative wakes retry temporary preparation failures
 within the configured attempt limit. For reviewer routes with neither a session
@@ -68,23 +69,50 @@ configured directly. Turn off `review.require_same_channel`,
 `review.reuse_development_thread` and `review.context.thread_history` for
 repositories using this provider.
 
-Each webhook POST carries `X-Ink-Event` and `X-Ink-Delivery`. The event is
-`ink-commons:task-wake` for wake, `ink-commons:<role>` for deliver,
-`ink-commons:<notification.event>` for notify and `ink-commons:task-blocked`
-for blocked notices. The JSON body contains `event`, `operation`,
-`route` (`provider`, `target` and `session`), `agent_id` (target),
-`external_id` (session), `prompt` and `protocol`. It also includes the
-applicable `task`, `notification`, `require_ack` or `reason`. The delivery
-key hashes the stable attempt, event or task ID together with the encoded
-payload. Changes to the route, prompt or structured fields produce a new key.
-A send without a stable ID uses a UUID.
+### Receive Outbound Webhook v1
 
-For Craftworks, configure the webhook route with
-`type_header: X-Ink-Event` and `dedup_header: X-Ink-Delivery`. An
-`external_binding` Trigger can use the `agent_id` and `external_id` fields
-to route work to the PR's Reviewer session. The receiver confirms transport
-acceptance with HTTP 200 and `{"status":"accepted"}`, or HTTP 200/202 with a
-JSON object containing a nonblank string `id`.
+Outbound Webhook v1 is a breaking change for existing receivers. Read
+`route.provider`, `route.target` and `route.session` from the versioned JSON
+envelope. Match the operation using `X-Ink-Event` or the identical body
+`event`. To acknowledge transport acceptance, return any 2xx status, such as
+204 with an empty body. Use `X-Ink-Delivery` to deduplicate retries and see the
+[Outbound Webhook v1 contract](adapter-http-v1.md#outbound-webhook-v1) for all
+fields, headers and response statuses.
+
+For a signed endpoint, pass the raw POST bytes and request headers to this
+Python handler before parsing JSON. The receiver shares the adapter's
+`INK_WEBHOOK_SECRET` and accepts timestamps within five minutes.
+
+```python
+import hmac
+import json
+import os
+import time
+
+
+def receive(headers, raw_body, enqueue_once):
+    timestamp = headers.get("X-Ink-Timestamp", "")
+    if not timestamp.isascii() or not timestamp.isdecimal():
+        return 400
+    if abs(int(time.time()) - int(timestamp)) > 300:
+        return 403
+    secret = os.environ["INK_WEBHOOK_SECRET"].encode("utf-8")
+    signed_bytes = timestamp.encode("ascii") + b"." + raw_body
+    expected = b"sha256=" + hmac.digest(secret, signed_bytes, "sha256").hex().encode("ascii")
+    signature = headers.get("X-Ink-Signature-256", "").encode("utf-8")
+    if not hmac.compare_digest(expected, signature):
+        return 403
+
+    try:
+        payload = json.loads(raw_body)
+    except (ValueError, UnicodeError):
+        return 400
+    delivery = headers.get("X-Ink-Delivery")
+    if not delivery or not isinstance(payload, dict) or payload.get("version") != 1:
+        return 400
+    enqueue_once(delivery, payload)  # Persist and deduplicate by delivery ID.
+    return 204
+```
 
 ### Override the prompt
 
@@ -99,8 +127,10 @@ environment values. The adapter parses the Go `text/template` file at startup
 with `missingkey=error`. The template takes precedence over append and can
 read `.Event`, `.Operation`, `.Route`, `.Task`, `.Notification`,
 `.RequireACK`, `.Reason` and `.Protocol`. Guard optional fields before
-reading their members. The original `protocol` remains included in the
-webhook payload.
+reading their members. Template `.Task` and the outbound `task` omit the same
+internal placement and context fields. The webhook payload includes `protocol`.
+For deliveries with a history cutoff or context command, the adapter rebuilds
+the protocol from the trimmed task before rendering the prompt.
 
 ```gotemplate
 {{.Protocol.Instructions}}

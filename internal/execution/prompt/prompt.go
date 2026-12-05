@@ -130,12 +130,12 @@ func BlockedNotice(task execution.Delivery, reason string) *Protocol {
 	if runes := []rune(reason); len(runes) > 650 {
 		reason = string(runes[:650]) + "…"
 	}
-	p.Instructions = fmt.Sprintf("同砚任务已阻塞（%s）\nPR %s\n提交 %s\n任务 %s\n原因 %s", task.Role, task.URL, task.SHA, task.TaskID, reason)
+	p.Instructions = fmt.Sprintf("Ink Commons %s task blocked for PR %s\nCommit: %s\nTask: %s\nReason: %s", task.Role, task.URL, task.SHA, task.TaskID, reason)
 	if reassign {
-		p.Instructions += "\n请使用 ink work assign 绑定可用会话。"
+		p.Instructions += "\nUse ink work assign to bind an available session."
 	} else {
 		p.Commands = &Commands{RetryCommand: "ink task retry --task " + shellArg(task.TaskID)}
-		p.Instructions += "\n修复后可运行 `" + p.Commands.RetryCommand + "`。若领取时指定了 --claim-file，请复用同一文件。"
+		p.Instructions += "\nAfter resolving the blocker, run `" + p.Commands.RetryCommand + "`. Reuse the same --claim-file if one was specified when claiming the task."
 	}
 	return p
 }

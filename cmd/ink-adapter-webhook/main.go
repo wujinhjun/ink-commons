@@ -51,7 +51,7 @@ func configure(args []string, getenv func(string) string, output io.Writer) (*ht
 	if strings.TrimSpace(*provider) == "" || strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("configure --provider and INK_ADAPTER_TOKEN")
 	}
-	adapter, err := webhook.New(getenv("INK_WEBHOOK_URL"), getenv("INK_WEBHOOK_TOKEN"), *templatePath, *appendPrompt)
+	adapter, err := webhook.New(getenv("INK_WEBHOOK_URL"), getenv("INK_WEBHOOK_TOKEN"), getenv("INK_WEBHOOK_SECRET"), *templatePath, *appendPrompt)
 	if err != nil {
 		return nil, err
 	}

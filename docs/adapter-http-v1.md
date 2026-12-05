@@ -14,8 +14,7 @@ object. Ink rejects unknown response fields. An Adapter uses non-2xx for an
 invalid request, unsupported operation or failed operation. Ink reports the
 operation and HTTP status without using the response body as a diagnostic.
 
-The Webhook adapter preserves upstream HTTP 400, 403, 404, 409, 410, 429 and
-504. Ink treats 400, 403, 404, 409 and 410 from `wake` and
+Ink treats 400, 403, 404, 409 and 410 from `wake` and
 `notify` as terminal refusals. HTTP 429, server errors and transport
 failures can be retried. A developer wake rejected with 409 or 410 may
 allocate one replacement session through `placement` and `prepare`.
@@ -98,6 +97,50 @@ an explicit `--claim-file` for submit or retry if one was used for claim.
 The blocked notice default display trims the reason to 650 Unicode code
 points plus an ellipsis when truncated. The envelope `reason` carries the
 original text for custom rendering.
+
+## Outbound Webhook v1
+
+The standalone Webhook adapter forwards `wake`, `deliver`, `notify` and
+`blocked_notice` as JSON POSTs to `INK_WEBHOOK_URL`. For `prepare`, it computes
+the deterministic PR session identifier `ink-review:<repository>#<pull_number>`
+locally.
+
+| Header | Value |
+| --- | --- |
+| `Content-Type` | `application/json` |
+| `X-Ink-Event` | Same value as the body `event`. |
+| `X-Ink-Delivery` | Hex SHA-256 of the Go-quoted stable ID, a newline, and the raw JSON body. The ID is the notification's `event_id` or the task's `attempt_id` with `task_id` as a fallback. Without a stable ID, the adapter generates a UUID. An unchanged body and stable ID produce the same delivery key across retries. |
+| `X-Ink-Timestamp` | Integer Unix seconds in UTC, computed for each send. The timestamp is outside the body and delivery digest. |
+| `X-Ink-Signature-256` | With `INK_WEBHOOK_SECRET`, `sha256=<hex(HMAC-SHA256(secret, timestamp + "." + raw_body))>`. Verify the exact timestamp header and raw body bytes with a constant-time comparison. |
+| `Authorization` | `Bearer <token>` when `INK_WEBHOOK_TOKEN` is configured. |
+
+HTTPS requires at least one outbound credential. Loopback HTTP may omit both.
+The adapter rejects redirects and endpoints with URL queries or userinfo.
+
+Every envelope includes integer `version: 1`, `event`, `operation`, `route`
+(with `provider`, `target` and `session`), `prompt` and `protocol`. By default
+`prompt` equals `protocol.instructions`. See the [prompt overrides](adapters.md#override-the-prompt)
+for rendering options.
+
+| Operation | Event | Additional fields |
+| --- | --- | --- |
+| `wake` | `ink-commons:task-wake` | `task` |
+| `deliver` | `ink-commons:task-deliver:reviewer` or `ink-commons:task-deliver:developer` | `task` with role and attempt identity. A missing role yields HTTP 400. |
+| `notify` | `ink-commons:review_approved` or `ink-commons:pr_merged` | `notification`, `require_ack` (including false) |
+| `blocked_notice` | `ink-commons:task-blocked` | `task`, `reason` |
+
+The outbound `task` and the template's task omit `source`,
+`require_same_channel`, `reuse_development_thread` and `context_before`.
+When a delivery supplies a history cutoff or context command, the adapter
+rebuilds the protocol from this trimmed task so the outbound instructions and
+commands omit the history guidance.
+
+Any upstream 2xx confirms transport acceptance. The adapter discards up to
+64 KiB of the response body and closes it. A timeout, including a body read
+timeout, maps to HTTP 504. Upstream 400, 403, 404, 409, 410, 429 and 504 keep
+their status codes. Other non-2xx statuses and non-timeout transport failures
+map to HTTP 502. The adapter never relays upstream response content.
+See the [receiver example](adapters.md#receive-outbound-webhook-v1).
 
 ## Placement and allocation
 

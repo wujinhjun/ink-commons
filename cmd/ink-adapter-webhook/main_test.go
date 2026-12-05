@@ -73,3 +73,27 @@ func TestVersionAndHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPSAuthentication(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, secret string
+	}{
+		{name: "no credentials"},
+		{name: "bearer only", token: "token"},
+		{name: "HMAC only", secret: "secret"},
+		{name: "both", token: "token", secret: "secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"INK_ADAPTER_TOKEN":  "inbound",
+				"INK_WEBHOOK_URL":    "https://example.com/hook",
+				"INK_WEBHOOK_TOKEN":  tc.token,
+				"INK_WEBHOOK_SECRET": tc.secret,
+			}
+			server, err := configure([]string{"--provider", "webhook"}, func(key string) string { return env[key] }, &bytes.Buffer{})
+			if wantServer := tc.token != "" || tc.secret != ""; (server != nil) != wantServer || (err == nil) != wantServer {
+				t.Fatalf("configure returned server %v and error %v, want server=%v", server, err, wantServer)
+			}
+		})
+	}
+}
