@@ -128,8 +128,9 @@ with `missingkey=error`. The template takes precedence over append and can
 read `.Event`, `.Operation`, `.Route`, `.Task`, `.Notification`,
 `.RequireACK`, `.Reason` and `.Protocol`. Guard optional fields before
 reading their members. Template `.Task` and the outbound `task` omit the same
-internal placement and context fields. The original `protocol` remains included
-in the webhook payload.
+internal placement and context fields. The webhook payload includes `protocol`.
+For deliveries with a history cutoff or context command, the adapter rebuilds
+the protocol from the trimmed task before rendering the prompt.
 
 ```gotemplate
 {{.Protocol.Instructions}}

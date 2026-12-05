@@ -131,6 +131,9 @@ for rendering options.
 
 The outbound `task` and the template's task omit `source`,
 `require_same_channel`, `reuse_development_thread` and `context_before`.
+When a delivery supplies a history cutoff or context command, the adapter
+rebuilds the protocol from this trimmed task so the outbound instructions and
+commands omit the history guidance.
 
 Any upstream 2xx confirms transport acceptance. The adapter discards up to
 64 KiB of the response body and closes it. A timeout, including a body read

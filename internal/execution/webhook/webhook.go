@@ -110,6 +110,12 @@ type payload struct {
 func (a *Adapter) forward(ctx context.Context, req httpagent.Request) error {
 	if req.Task != nil {
 		task := *req.Task
+		if req.Operation == "deliver" && (task.ContextBefore != "" ||
+			(req.Protocol != nil && req.Protocol.Commands != nil && req.Protocol.Commands.ContextCommand != "")) {
+			// The supplied instructions may already contain the history cutoff.
+			// Rebuild the guidance from the trimmed task below.
+			req.Protocol = nil
+		}
 		task.Source = nil
 		task.RequireSameChannel = false
 		task.ReuseDevelopmentThread = false

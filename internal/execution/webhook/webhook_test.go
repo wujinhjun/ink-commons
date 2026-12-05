@@ -244,7 +244,8 @@ func TestPromptRendering(t *testing.T) {
 }
 
 func TestTaskFieldsAreTrimmedBeforeRendering(t *testing.T) {
-	const template = `{{if or .Task.Source .Task.RequireSameChannel .Task.ReuseDevelopmentThread .Task.ContextBefore}}internal fields{{else}}{{.Task.TaskID}}{{end}}`
+	const cutoff = "2026-12-01T00:00:00Z"
+	const template = `{{if or .Task.Source .Task.RequireSameChannel .Task.ReuseDevelopmentThread .Task.ContextBefore}}internal fields{{else}}{{.Task.TaskID}}{{end}} {{.Protocol.Instructions}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Prompt   string                     `json:"prompt"`
@@ -259,7 +260,13 @@ func TestTaskFieldsAreTrimmedBeforeRendering(t *testing.T) {
 				t.Errorf("outbound task included %q", field)
 			}
 		}
-		if body.Prompt != "task-1" || body.Protocol.Commands != nil || string(body.Task["attempt_id"]) != `"attempt-1"` {
+		if body.Protocol.Commands != nil || strings.Contains(body.Protocol.Instructions, cutoff) ||
+			strings.Contains(body.Protocol.Instructions, "ink context") ||
+			!strings.Contains(body.Protocol.Instructions, "Review this exact SHA") ||
+			strings.Contains(body.Prompt, "internal fields") || strings.Contains(body.Prompt, cutoff) ||
+			strings.Contains(body.Prompt, "ink context") ||
+			(body.Prompt != body.Protocol.Instructions && body.Prompt != "task-1 "+body.Protocol.Instructions) ||
+			string(body.Task["attempt_id"]) != `"attempt-1"` {
 			t.Errorf("unexpected outbound payload: %+v", body)
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -270,9 +277,15 @@ func TestTaskFieldsAreTrimmedBeforeRendering(t *testing.T) {
 	req.Task.Source = &execution.Route{Provider: "development", Target: "private", Session: "private"}
 	req.Task.RequireSameChannel = true
 	req.Task.ReuseDevelopmentThread = true
-	req.Task.ContextBefore = "2026-12-01T00:00:00Z"
-	if w := execute(t, newAdapter(t, server.URL, template, ""), req); w.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", w.Code, w.Body)
+	req.Task.ContextBefore = cutoff
+	req.Protocol = prompt.Deliver(*req.Task)
+	if !strings.Contains(req.Protocol.Instructions, cutoff) || req.Protocol.Commands.ContextCommand == "" {
+		t.Fatal("test delivery must carry prebuilt context guidance")
+	}
+	for _, promptTemplate := range []string{"", template} {
+		if w := execute(t, newAdapter(t, server.URL, promptTemplate, ""), req); w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
 	}
 }
 
