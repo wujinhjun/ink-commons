@@ -4,6 +4,7 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -23,19 +25,20 @@ import (
 )
 
 type Adapter struct {
-	endpoint, token string
-	client          http.Client
-	template        *template.Template
-	appendPrompt    string
+	endpoint, token, secret string
+	client                  http.Client
+	now                     func() time.Time
+	template                *template.Template
+	appendPrompt            string
 }
 
 // New validates the endpoint and compiles the optional prompt template.
-func New(endpoint, token, templatePath, appendPrompt string) (*Adapter, error) {
+func New(endpoint, token, secret, templatePath, appendPrompt string) (*Adapter, error) {
 	u, err := execution.Endpoint(endpoint)
 	if err != nil || u.ForceQuery ||
 		(u.Scheme == "http" && !execution.IsLoopback(u) && !net.ParseIP(u.Hostname()).IsLoopback()) ||
-		(u.Scheme == "https" && strings.TrimSpace(token) == "") {
-		return nil, fmt.Errorf("INK_WEBHOOK_URL must be loopback HTTP or HTTPS with a bearer token")
+		(u.Scheme == "https" && strings.TrimSpace(token) == "" && secret == "") {
+		return nil, fmt.Errorf("INK_WEBHOOK_URL must be loopback HTTP or HTTPS with INK_WEBHOOK_TOKEN or INK_WEBHOOK_SECRET")
 	}
 	var tmpl *template.Template
 	if templatePath != "" {
@@ -51,10 +54,12 @@ func New(endpoint, token, templatePath, appendPrompt string) (*Adapter, error) {
 	return &Adapter{
 		endpoint: u.String(),
 		token:    token,
+		secret:   secret,
 		client: http.Client{
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		now:          time.Now,
 		template:     tmpl,
 		appendPrompt: appendPrompt,
 	}, nil
@@ -90,13 +95,12 @@ type webhookRoute struct {
 }
 
 type payload struct {
+	Version      int                     `json:"version"`
 	Event        string                  `json:"event"`
 	Operation    string                  `json:"operation"`
 	Route        webhookRoute            `json:"route"`
-	AgentID      string                  `json:"agent_id"`
-	ExternalID   string                  `json:"external_id"`
 	Prompt       string                  `json:"prompt"`
-	Protocol     *prompt.Protocol        `json:"protocol,omitempty"`
+	Protocol     *prompt.Protocol        `json:"protocol"`
 	Task         *execution.Delivery     `json:"task,omitempty"`
 	Notification *execution.Notification `json:"notification,omitempty"`
 	RequireACK   *bool                   `json:"require_ack,omitempty"`
@@ -104,6 +108,15 @@ type payload struct {
 }
 
 func (a *Adapter) forward(ctx context.Context, req httpagent.Request) error {
+	if req.Task != nil {
+		task := *req.Task
+		task.Source = nil
+		task.RequireSameChannel = false
+		task.ReuseDevelopmentThread = false
+		task.ContextBefore = ""
+		req.Task = &task
+	}
+
 	event := "ink-commons:"
 	var reason *string
 	switch req.Operation {
@@ -113,7 +126,7 @@ func (a *Adapter) forward(ctx context.Context, req httpagent.Request) error {
 			req.Protocol = prompt.WakeTask(req.Route, *req.Task)
 		}
 	case "deliver":
-		event += req.Task.Role
+		event += "task-deliver:" + req.Task.Role
 		if req.Protocol == nil {
 			req.Protocol = prompt.Deliver(*req.Task)
 		}
@@ -151,9 +164,8 @@ func (a *Adapter) forward(ctx context.Context, req httpagent.Request) error {
 	}
 
 	body, err := json.Marshal(payload{
-		Event: event, Operation: req.Operation,
-		Route:   webhookRoute{req.Route.Provider, req.Route.Target, req.Route.Session},
-		AgentID: req.Route.Target, ExternalID: req.Route.Session,
+		Version: 1, Event: event, Operation: req.Operation,
+		Route:  webhookRoute{req.Route.Provider, req.Route.Target, req.Route.Session},
 		Prompt: instructions, Protocol: req.Protocol,
 		Task: req.Task, Notification: req.Notification, RequireACK: req.RequireACK, Reason: reason,
 	})
@@ -196,9 +208,16 @@ func (a *Adapter) post(ctx context.Context, event, key string, body []byte) erro
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Ink-Event", event)
 	req.Header.Set("X-Ink-Delivery", key)
+	timestamp := strconv.FormatInt(a.now().Unix(), 10)
+	req.Header.Set("X-Ink-Timestamp", timestamp)
+	if a.secret != "" {
+		mac := hmac.New(sha256.New, []byte(a.secret))
+		io.WriteString(mac, timestamp+".")
+		mac.Write(body)
+		req.Header.Set("X-Ink-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
 	if a.token != "" {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
@@ -211,28 +230,15 @@ func (a *Adapter) post(ctx context.Context, event, key string, body []byte) erro
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
 		http.StatusGone, http.StatusTooManyRequests, http.StatusGatewayTimeout:
 		return httpagent.Problem(res.StatusCode)
-	case http.StatusOK, http.StatusAccepted:
-	default:
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return httpagent.Problem(http.StatusBadGateway)
 	}
 
-	const limit = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10)); err != nil {
 		return upstreamFailure(err)
 	}
-	var ack struct {
-		Status json.RawMessage `json:"status"`
-		ID     json.RawMessage `json:"id"`
-	}
-	if len(data) <= limit && json.Unmarshal(data, &ack) == nil {
-		var status, id string
-		if (res.StatusCode == http.StatusOK && json.Unmarshal(ack.Status, &status) == nil && status == "accepted") ||
-			(json.Unmarshal(ack.ID, &id) == nil && strings.TrimSpace(id) != "") {
-			return nil
-		}
-	}
-	return httpagent.Problem(http.StatusBadGateway)
+	return nil
 }
 
 func upstreamFailure(err error) httpagent.Problem {

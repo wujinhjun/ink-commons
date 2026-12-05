@@ -40,22 +40,25 @@ func TestWebhookWakePreparationRetry(t *testing.T) {
 			wakes := make(chan string, 1)
 			sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var payload struct {
-					Event      string `json:"event"`
-					ExternalID string `json:"external_id"`
+					Version int    `json:"version"`
+					Event   string `json:"event"`
+					Route   struct {
+						Session string `json:"session"`
+					} `json:"route"`
 				}
-				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Event != "ink-commons:task-wake" {
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Version != 1 || payload.Event != "ink-commons:task-wake" {
 					t.Errorf("invalid wake payload: %+v, %v", payload, err)
 				}
 				select {
-				case wakes <- payload.ExternalID:
+				case wakes <- payload.Route.Session:
 				default:
 					t.Error("duplicate wake")
 				}
-				reply(w, 202, map[string]string{"id": "wake"})
+				w.WriteHeader(http.StatusAccepted)
 			}))
 			defer sink.Close()
 
-			adapter, err := webhook.New(sink.URL, "", "", "")
+			adapter, err := webhook.New(sink.URL, "", "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

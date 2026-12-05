@@ -45,7 +45,7 @@ Run the daemon and any external adapter under **dedicated unprivileged service a
   sudo -u ink ink state init --data /var/lib/ink-commons
   ```
 
-- **Secrets and environment files (`0600`)**: Keep daemon secrets (`github_reader` / `github_merger` PATs, GitHub App `0600` PEM keys, provider Bearer tokens) and adapter secrets (`INK_ADAPTER_TOKEN`, `INK_WEBHOOK_TOKEN`) in separate environment files readable only by the respective service account (or root-owned `0600` for systemd `EnvironmentFile`).
+- **Secrets and environment files (`0600`)**: Keep daemon secrets (`github_reader` / `github_merger` PATs, GitHub App `0600` PEM keys, provider Bearer tokens) and adapter secrets (`INK_ADAPTER_TOKEN`, `INK_WEBHOOK_TOKEN`, `INK_WEBHOOK_SECRET`) in separate environment files readable only by the respective service account (or root-owned `0600` for systemd `EnvironmentFile`).
 - **Adapter isolation**: Bind `ink-adapter-webhook` to loopback (`127.0.0.1:8790`). Do not grant the adapter access to the daemon state directory, `ink.sock`, or cooperative claim credentials.
 - **No implicit `gh` fallback**: Configure `github_reader` (and `github_merger` if auto-merge is enabled) explicitly via `token_env`, `app`, or `helper` in `config.json`. See [GitHub credential contracts](github-contracts.md) and [`config.example.json`](../config.example.json).
 
