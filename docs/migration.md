@@ -2,7 +2,7 @@
 
 ## 迁移到 Webhook Adapter
 
-旧版 `ink-adapter-ccconnect` 曾提供与 cc-connect 和 Discord 的桥接，现已退役。将新的 [Webhook Adapter](adapters.md#run-the-webhook-adapter) 配为单独命名的 provider，使用 `INK_WEBHOOK_URL` 和适用的 `INK_WEBHOOK_TOKEN` 配置接收端。先结清旧 provider 的在途任务，或按下文核对并改派现有工作项。通过 Webhook provider 送审时，可使用固定 `session`，也可只配置 `provider` 和 `target`，由 `prepare` 和 `prepare_stateless` 分配每个 PR 的审查会话。
+旧版 `ink-adapter-ccconnect` 曾提供与 cc-connect 和 Discord 的桥接，现已退役。将新的 [Webhook Adapter](adapters.md#run-the-webhook-adapter) 配为单独命名的 provider，使用 `INK_WEBHOOK_URL` 和按需使用 `INK_WEBHOOK_TOKEN`、`INK_WEBHOOK_SECRET` 或两者配置接收端。先结清旧 provider 的在途任务，或按下文核对并改派现有工作项。通过 Webhook provider 送审时，可使用固定 `session`，也可只配置 `provider` 和 `target`，由 `prepare` 和 `prepare_stateless` 分配每个 PR 的审查会话。
 
 切换的仓库应关闭 `review.require_same_channel`、`review.reuse_development_thread` 和 `review.context.thread_history`。如有显式 `task_blocked.route`，也将其指向可接收阻塞事件的路由。核对开发运行时注入的 `INK_PROVIDER`、`INK_TARGET` 和 `INK_SESSION` 后，用 `ink doctor` 检查配置。迁移完成后可移除旧 provider、服务和专用凭据。
 

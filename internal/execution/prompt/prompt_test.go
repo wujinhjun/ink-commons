@@ -74,7 +74,7 @@ func TestBlockedNotice(t *testing.T) {
 	task := execution.Delivery{TaskID: "task'$(printf altered)"}
 	reason := strings.Repeat("阻", 650)
 	p := BlockedNotice(task, " "+reason+"隐去 ")
-	requireText(t, p.Instructions, "原因 "+reason+"…", p.Commands.RetryCommand, "--claim-file")
+	requireText(t, p.Instructions, "Reason: "+reason+"…", p.Commands.RetryCommand, "--claim-file")
 	if strings.Contains(p.Instructions, "隐去") {
 		t.Fatal("displayed reason past the Unicode limit")
 	}
@@ -84,7 +84,7 @@ func TestBlockedNotice(t *testing.T) {
 	if p.Commands != nil {
 		t.Fatal("a reassignment notice advertised task retry")
 	}
-	requireText(t, p.Instructions, "原因 "+reason+"…", "请使用 ink work assign")
+	requireText(t, p.Instructions, "Reason: "+reason+"…", "Use ink work assign to bind an available session.")
 }
 
 func requireText(t *testing.T, text string, fragments ...string) {
