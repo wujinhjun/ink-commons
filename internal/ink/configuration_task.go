@@ -80,7 +80,7 @@ func (s *Service) refreshPendingConfig(w *Work, repo Repository) {
 	developer := Assignee{GitHubLogin: repo.HumanDeveloper}
 	if w.Origin != nil {
 		route := *w.Origin
-		developer.Route = &route
+		developer = Assignee{Route: &route}
 	}
 	if w.DeveloperOverride != nil {
 		developer = *cloneAssignee(*w.DeveloperOverride)

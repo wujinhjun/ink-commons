@@ -154,16 +154,16 @@ func (s *Service) saveObservation(repo Repository, pull Pull, reviews []Review, 
 		return err
 	}
 	repo = latest.Repository
-	s.refreshPendingConfig(work, repo)
 	if pull.State == "open" && !work.Linked {
 		origin, err := s.store.matchOrigin(pull, s.now())
 		if err != nil {
 			return err
 		}
 		if origin != nil {
-			work.Origin, work.Linked, work.Developer.Route = origin, true, origin
+			work.Origin, work.Linked = origin, true
 		}
 	}
+	s.refreshPendingConfig(work, repo)
 	if pull.State == "open" && !pull.Draft {
 		work.Reviews = mergeReviews(work.Reviews, reviews)
 	}
