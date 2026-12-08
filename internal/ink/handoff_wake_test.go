@@ -333,7 +333,7 @@ func (e *rejectingWakeExecutor) WakeTask(ctx context.Context, r execution.Route,
 }
 
 func TestWakeTerminalRejectionStopsAndNotifies(t *testing.T) {
-	for _, status := range []execution.HTTPStatusError{400, 403, 404, 409, 410} {
+	for _, status := range []execution.HTTPStatusError{400, 403, 404, 409, 410, 422} {
 		t.Run(status.Error(), func(t *testing.T) {
 			f := newHandoffFixture(t)
 			var wakes, notices int

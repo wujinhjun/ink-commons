@@ -234,7 +234,7 @@ func (a *Adapter) post(ctx context.Context, event, key string, body []byte) erro
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
-		http.StatusGone, http.StatusTooManyRequests, http.StatusGatewayTimeout:
+		http.StatusGone, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusGatewayTimeout:
 		return httpagent.Problem(res.StatusCode)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {

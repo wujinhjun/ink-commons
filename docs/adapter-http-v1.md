@@ -14,7 +14,7 @@ object. Ink rejects unknown response fields. An Adapter uses non-2xx for an
 invalid request, unsupported operation or failed operation. Ink reports the
 operation and HTTP status without using the response body as a diagnostic.
 
-Ink treats 400, 403, 404, 409 and 410 from `wake` and
+Ink treats 400, 403, 404, 409, 410 and 422 from `wake` and
 `notify` as terminal refusals. HTTP 429, server errors and transport
 failures can be retried. A developer wake rejected with 409 or 410 may
 allocate one replacement session through `placement` and `prepare`.
@@ -137,7 +137,7 @@ commands omit the history guidance.
 
 Any upstream 2xx confirms transport acceptance. The adapter discards up to
 64 KiB of the response body and closes it. A timeout, including a body read
-timeout, maps to HTTP 504. Upstream 400, 403, 404, 409, 410, 429 and 504 keep
+timeout, maps to HTTP 504. Upstream 400, 403, 404, 409, 410, 422, 429 and 504 keep
 their status codes. Other non-2xx statuses and non-timeout transport failures
 map to HTTP 502. The adapter never relays upstream response content.
 See the [receiver example](adapters.md#receive-outbound-webhook-v1).

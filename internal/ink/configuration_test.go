@@ -426,3 +426,97 @@ func TestSharedMergeConfigRejectsMissingCommandAndReviewerReuse(t *testing.T) {
 	configAPI(t, f.s, "POST", f.repo.Repo, "reviewer_command", string(jsonValue(command)), 200)
 	configAPI(t, f.s, "POST", f.repo.Repo, "auto_merge", enable, 400)
 }
+
+func TestOriginRouteDoesNotInheritHumanDeveloper(t *testing.T) {
+	origin := execution.Route{Provider: "test", Target: "agent-dev", Session: "dev-session"}
+	reviewerRoute := &execution.Route{Provider: "test", Target: "agent-rev", Session: "rev-session"}
+	repo := Repository{
+		Repo:           "acme/project",
+		TaskMode:       "cooperative",
+		HumanDeveloper: "human-dev",
+		ReviewerLogin:  "reviewer-bot",
+		ReviewerRoute:  reviewerRoute,
+	}
+	s, err := newFixtureService(t, Config{Repositories: []Repository{repo}},
+		filepath.Join(t.TempDir(), stateDatabase), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	sha := strings.Repeat("a", 40)
+	if err := s.recordPushes([]Push{{Repo: repo.Repo, Ref: "feat/fix", SHA: sha, Route: origin}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	pull := Pull{Number: 128, State: "open", URL: "https://github.com/acme/project/pull/128"}
+	pull.Head.Ref = "feat/fix"
+	pull.Head.SHA = sha
+	pull.Head.Repo = &struct {
+		FullName string `json:"full_name"`
+	}{FullName: "acme/project"}
+
+	if err := s.observe(repo, pull, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, err := loadFixture(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := st.Work[key(repo.Repo, 128)]
+	if w == nil || !w.Linked || w.Origin == nil || *w.Origin != origin {
+		t.Fatalf("expected matched origin route, got %+v", w)
+	}
+	if w.Developer.Route == nil || *w.Developer.Route != origin || w.Developer.GitHubLogin != "" || w.Developer.GitHubCommand != "" {
+		t.Fatalf("origin-linked developer must not inherit human_developer: %+v", w.Developer)
+	}
+
+	review := Review{ID: 7, SHA: sha, State: "CHANGES_REQUESTED", URL: pull.URL + "#pullrequestreview-7"}
+	review.User.Login = "reviewer-bot"
+	if err := s.observe(repo, pull, []Review{review}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = loadFixture(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = st.Work[key(repo.Repo, 128)]
+	if w.Task == nil || w.Task.Role != "developer" || w.Task.Handoff == nil {
+		t.Fatalf("expected developer handoff task, got %+v", w.Task)
+	}
+	if w.Task.Handoff.Assignee.Route == nil || *w.Task.Handoff.Assignee.Route != origin || w.Task.Handoff.Assignee.GitHubLogin != "" {
+		t.Fatalf("rework task assignee inherited human_developer: %+v", w.Task.Handoff.Assignee)
+	}
+	if err := s.freezeTaskConfig(w); err != nil {
+		t.Fatal(err)
+	}
+	delivery := deliveryFor(w, w.Task, "", 0)
+	if delivery.GitHubLogin != "" || delivery.GitHubCommand != "" {
+		t.Fatalf("rework delivery must not carry human_developer identity: %+v", delivery)
+	}
+
+	// Explicit human assignment still overrides developer identity while keeping Origin.
+	if err := applyChange(w, "assign", workChange{Role: "developer", GitHubLogin: "human-dev", Human: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.refreshPendingConfig(w, repo)
+	if w.Developer.Route != nil || w.Developer.GitHubLogin != "human-dev" || w.Origin == nil || *w.Origin != origin {
+		t.Fatalf("explicit human override did not apply cleanly: developer=%+v origin=%+v", w.Developer, w.Origin)
+	}
+
+	// A PR without an origin push still falls back to repo.HumanDeveloper.
+	humanPull := Pull{Number: 129, State: "open", URL: "https://github.com/acme/project/pull/129"}
+	humanPull.Head.Ref = "feat/human"
+	humanPull.Head.SHA = strings.Repeat("b", 40)
+	if err := s.observe(repo, humanPull, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, err = loadFixture(s.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hw := st.Work[key(repo.Repo, 129)]
+	if hw == nil || hw.Origin != nil || hw.Developer.Route != nil || hw.Developer.GitHubLogin != "human-dev" {
+		t.Fatalf("unlinked PR should still fall back to human_developer: %+v", hw)
+	}
+}
