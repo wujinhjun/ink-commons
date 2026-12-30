@@ -156,6 +156,10 @@ func (u upstream) gitHubGet(ctx context.Context, path string, result any) (http.
 	return header, err
 }
 
+type githubStatusError int
+
+func (e githubStatusError) Error() string { return fmt.Sprintf("upstream HTTP %d", int(e)) }
+
 const stackAPIVersion = "2026-03-10"
 
 func (u upstream) gitHubJSON(ctx context.Context, method, path, profile, version string, input []byte, result any, acceptedErrors ...int) (http.Header, int, error) {
@@ -259,7 +263,7 @@ func (u upstream) gitHubScopedJSON(ctx context.Context, repo, method, path, prof
 		}
 	}
 	if (status < 200 || status >= 300) && !slices.Contains(acceptedErrors, status) {
-		return nil, status, diagnosticError(fmt.Sprintf("upstream HTTP %d", status))
+		return nil, status, githubStatusError(status)
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(result); err != nil {
 		return nil, status, diagnosticError(fmt.Sprintf("invalid upstream response (HTTP %d)", status))

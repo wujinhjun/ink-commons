@@ -207,10 +207,14 @@ func resolveConfig(name string, global GlobalConfig, override RepositoryOverride
 	if err := effective.Repository.ValidateReviewFeatures(); err != nil {
 		return effective, err
 	}
-	if name != "" && strings.TrimSpace(effective.Repository.ReviewerLogin) == "" {
-		return effective, fmt.Errorf("reviewer_login is required for %s", name)
-	}
 	return effective, nil
+}
+
+func requireRepositoryReviewer(repo Repository) error {
+	if repo.Repo != "" && strings.TrimSpace(repo.ReviewerLogin) == "" {
+		return fmt.Errorf("reviewer_login is required for %s", repo.Repo)
+	}
+	return nil
 }
 
 // ParseStaticRepository checks raw policy with the runtime key registry
@@ -290,6 +294,9 @@ func (c Config) ValidateStaticPolicy(providers map[string]execution.Executor) er
 		seen[repo.Repo] = true
 		effective, err := resolveConfig(repo.Repo, global, RepositoryOverride(repositoryValues(repo)), 0)
 		if err != nil {
+			return err
+		}
+		if err := requireRepositoryReviewer(effective.Repository); err != nil {
 			return err
 		}
 		if err := ValidateRepositoryProvider(effective.Repository, providers); err != nil {

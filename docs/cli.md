@@ -8,7 +8,7 @@ Use `--json` for automation. Success writes one JSON document to stdout. Errors 
 
 ## Work items
 
-Work commands accept a GitHub PR URL or an `OWNER/REPO#NUMBER` reference. The daemon must have observed the PR before a work item can be linked or assigned.
+Work commands accept a GitHub PR URL or an `OWNER/REPO#NUMBER` reference. For registered repositories, `ink review` and `ink work link` fetch a missing PR directly from GitHub. `ink work show` reads the local snapshot.
 
 ```sh
 ink work list --json
@@ -19,6 +19,7 @@ ink work link 'owner/repo#43' --github-login developer-bot \
 ink work assign 'owner/repo#42' --role reviewer --github-login reviewer-bot \
   --provider reviews --target review-project --session review-session
 ink work assign 'owner/repo#42' --role developer --human --github-login new-developer
+ink review 'owner/repo#42'
 ink review 'owner/repo#42' --human --github-login human-reviewer
 ink work retry 'owner/repo#42'
 ink work confirm-stopped 'owner/repo#42' --task TASK_ID --attempt ATTEMPT_ID \
@@ -33,7 +34,11 @@ ink work confirm-stopped 'owner/repo#42' --task TASK_ID --attempt ATTEMPT_ID \
 - `retry` resets a retryable legacy task after earlier executions are settled. Cooperative tasks use `ink task retry` with the original claim credential.
 - `confirm-stopped` records a verified attempt outcome. Confirm the executor has stopped and cannot restart delayed delivery before recording it.
 
-`ink review PR_URL|OWNER/REPO#NUMBER` is a shortcut for `ink work assign --role reviewer` and follows the same flag requirements.
+`ink review PR_URL|OWNER/REPO#NUMBER` submits the PR using its existing reviewer override or the repository's `reviewer_login`, `reviewer_command`, and `reviewer_route`. If you supply any reviewer flags (`--human`, `--github-login`, `--github-command`, `--provider`, `--target`, `--session`, `--parent`), follow the same rules as `ink work assign --role reviewer`.
+
+- On an unlinked PR, Ink can record the developer origin from `INK_PROVIDER`, `INK_TARGET`, and `INK_SESSION` when all three are set. For a PR that is already linked, Ink uses the recorded developer.
+- To specify the developer explicitly, use `--developer-human --developer-login LOGIN` or provide all of `--developer-provider`, `--developer-target`, and `--developer-session`. Agent developers also accept `--developer-login` and `--developer-command`. An explicit source takes precedence over the environment. If it conflicts with the recorded developer, use `ink work assign --role developer` to make the change.
+- If the PR has no recorded developer and you have neither a complete environment route nor an explicit developer, the daemon returns HTTP 409. If no reviewer is available, it returns HTTP 400.
 
 ## Repositories and configuration
 

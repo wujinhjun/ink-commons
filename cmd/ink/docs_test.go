@@ -26,10 +26,13 @@ func TestDocumentedAssignmentsIdentifyAgentOrHuman(t *testing.T) {
 		markdown = strings.ReplaceAll(markdown, "\\\n", " ")
 		for _, command := range example.FindAllString(markdown, -1) {
 			command = strings.TrimSpace(strings.TrimPrefix(command, "`"))
-			if command == "ink review PR_URL|OWNER/REPO#NUMBER" || command == "ink work assign --role reviewer" {
-				continue // Syntax and alias descriptions.
+			if command == "ink review PR_URL|OWNER/REPO#NUMBER" || (command == "ink work assign --role reviewer" || command == "ink work assign --role developer") {
+				continue // Syntax and references to other commands.
 			}
 			flags := strings.Fields(command)
+			if strings.HasPrefix(command, "ink review ") && len(flags) == 3 {
+				continue // Repository reviewer and recorded or environment developer.
+			}
 			if slices.Contains(flags, "--human") {
 				if !slices.Contains(flags, "--github-login") || slices.Contains(flags, "--provider") {
 					t.Errorf("%s: incomplete human assignment %q", source, command)

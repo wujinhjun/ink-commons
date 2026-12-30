@@ -85,6 +85,9 @@ func (s *Service) patchRepository(name string, values ConfigValues) (Repository,
 func (s *Service) resolveRepositoryPolicy(name string, global ConfigRecord, values ConfigValues) (EffectiveConfig, error) {
 	effective, err := resolveConfig(name, GlobalConfig(global.Values), RepositoryOverride(values), global.Revision)
 	if err == nil {
+		err = requireRepositoryReviewer(effective.Repository)
+	}
+	if err == nil {
 		err = s.validateEffective(effective.Repository)
 	}
 	if err != nil {

@@ -33,7 +33,7 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 		}
 		if want.key != "" {
 			var body map[string]json.RawMessage
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body[want.key] == nil {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (want.key != "partial environment" && want.key != "agent developer" && body[want.key] == nil) {
 				t.Errorf("missing %s in request: %v", want.key, err)
 			}
 			if want.key == "human" && (string(body["human"]) != "true" || body["route"] != nil || body["github_command"] != nil) {
@@ -44,14 +44,45 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 				if r.URL.Path == "/v1/work/acme/project/43/link" {
 					wantRoute = `{"provider":"explicit","target":"dev","session":"dev-session"}`
 				}
-				if strings.HasSuffix(r.URL.Path, "/assign") {
+				if strings.HasSuffix(r.URL.Path, "/assign") || strings.HasSuffix(r.URL.Path, "/review") {
 					wantRoute = `{"provider":"explicit","target":"review","parent":"review-parent"}`
-					if string(body["role"]) != `"reviewer"` || string(body["github_command"]) != `"review-cli"` {
+					if string(body["github_command"]) != `"review-cli"` ||
+						(strings.HasSuffix(r.URL.Path, "/assign") && string(body["role"]) != `"reviewer"`) {
 						t.Errorf("unexpected reviewer assignment: %v", body)
 					}
 				}
 				if string(body["route"]) != wantRoute || body["human"] != nil {
 					t.Errorf("route = %s, want %s with no human flag", body["route"], wantRoute)
+				}
+			}
+			if strings.HasSuffix(r.URL.Path, "/review") {
+				if body["role"] != nil {
+					t.Errorf("review sent an assign role: %v", body)
+				}
+				switch want.key {
+				case "route", "human", "developer_origin":
+					const origin = `{"provider":"environment","target":"env-project","session":"env-session"}`
+					if string(body["developer_origin"]) != origin || body["developer"] != nil {
+						t.Errorf("review origin = %s, want %s", body["developer_origin"], origin)
+					}
+					if want.key == "developer_origin" && len(body) != 1 {
+						t.Errorf("default reviewer should not send overrides: %v", body)
+					}
+				case "developer":
+					const dev = `{"github_login":"developer","human":true}`
+					if body["developer_origin"] != nil || string(body["developer"]) != dev ||
+						string(body["github_login"]) != `"reviewer"` || string(body["route"]) != `{"provider":"explicit","target":"review","session":"review-session"}` {
+						t.Errorf("developer flags mixed with reviewer or environment: %v", body)
+					}
+				case "agent developer":
+					const dev = `{"github_command":"dev-cli","github_login":"dev","route":{"provider":"explicit","target":"dev-project","session":"dev-session"}}`
+					if body["developer_origin"] != nil || string(body["developer"]) != dev || len(body) != 1 {
+						t.Errorf("unexpected explicit agent developer: %v", body)
+					}
+				case "partial environment":
+					if len(body) != 0 {
+						t.Errorf("partial environment route should not be sent: %v", body)
+					}
 				}
 			}
 		}
@@ -80,6 +111,8 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 				{"name":"prepare","capabilities":["prepare","wake"]},
 				{"name":"placement","capabilities":["placement","prepare","wake"]}
 			]}`)
+		case "POST /v1/work/acme/project/42/review":
+			io.WriteString(w, `{"repo":"acme/project","pull_request":{"number":42},"reviewer":{"github_login":"reviewer"},"phase":"review_pending"}`)
 		case "GET /healthz":
 			io.WriteString(w, `{"status":"ok","revision":"test","gate":"open"}`)
 		case "GET /v1/self-check":
@@ -113,8 +146,11 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 		{[]string{"work", "link", "acme/project#43", "--provider", "explicit", "--target", "dev", "--session", "dev-session", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/43/link", "route"},
 		{[]string{"work", "assign", ref, "--role", "reviewer", "--data=" + dir, "--github-login", "reviewer", "--human", "--json"}, "POST", "/v1/work/acme/project/42/assign", "human"},
 		{[]string{"work", "assign", ref, "--role", "reviewer", "--github-login", "reviewer", "--github-command", "review-cli", "--provider", "explicit", "--target", "review", "--parent", "review-parent", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/assign", "route"},
-		{[]string{"review", "https://github.com/acme/project/pull/42", "--github-login", "reviewer", "--github-command", "review-cli", "--provider", "explicit", "--target", "review", "--parent", "review-parent", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/assign", "route"},
-		{[]string{"review", ref, "--github-login", "reviewer", "--human", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/assign", "human"},
+		{[]string{"review", "https://github.com/acme/project/pull/42", "--github-login", "reviewer", "--github-command", "review-cli", "--provider", "explicit", "--target", "review", "--parent", "review-parent", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/review", "route"},
+		{[]string{"review", ref, "--github-login", "reviewer", "--human", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/review", "human"},
+		{[]string{"review", ref, "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/review", "developer_origin"},
+		{[]string{"review", ref, "--developer-human", "--developer-login", "developer", "--github-login", "reviewer", "--provider", "explicit", "--target", "review", "--session", "review-session", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/review", "developer"},
+		{[]string{"review", ref, "--developer-provider", "explicit", "--developer-target", "dev-project", "--developer-session", "dev-session", "--developer-login", "dev", "--developer-command", "dev-cli", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/review", "agent developer"},
 		{[]string{"work", "retry", ref, "--json", "--data", dir}, "POST", "/v1/work/acme/project/42/retry", ""},
 		{[]string{"work", "confirm-stopped", "--task", "task", ref, "--reason", "verified exit", "--attempt", "attempt", "--stopped", "--data", dir, "--json"}, "POST", "/v1/work/acme/project/42/confirm-stopped", "attempt_id"},
 		{[]string{"repo", "list", "--data", dir, "--json"}, "GET", "/v1/repositories", ""},
@@ -127,6 +163,11 @@ func TestOperationsUseGlobalFlagsAndExpectedAPI(t *testing.T) {
 		if !json.Valid(result) {
 			t.Fatalf("%v returned invalid JSON: %s", tc.args, result)
 		}
+	}
+	t.Setenv("INK_SESSION", "")
+	expected <- struct{ method, path, key string }{"POST", "/v1/work/acme/project/42/review", "partial environment"}
+	if text := captureOperationsOutput(t, []string{"review", ref, "--data", dir}); string(text) != "Assigned reviewer to acme/project#42 (review_pending).\n" {
+		t.Fatalf("unexpected review output: %s", text)
 	}
 	// Doctor checks daemon health and reads provider capabilities for route validation.
 	go func() {
@@ -200,8 +241,16 @@ func TestAssigneeCommandsRejectInvalidFlagsBeforeRequest(t *testing.T) {
 		{[]string{"work", "link", ref, "--provider", "provider", "--target", "target", "--session="}, "or pass --human"},
 		{[]string{"work", "assign", ref, "--role", "developer", "--github-login", "person"}, "group [human provider target]"},
 		{[]string{"work", "assign", ref, "--role", "reviewer", "--target", "review", "--github-login", "reviewer"}, "group [provider target]"},
-		{[]string{"review", ref, "--github-login", "reviewer", "--github-command", "review-cli"}, "group [human provider target]"},
-		{[]string{"review", ref, "--provider", "provider", "--target", "review"}, `required flag(s) "github-login"`},
+		{[]string{"review", ref, "--github-login", "reviewer", "--github-command", "review-cli"}, "--provider and --target"},
+		{[]string{"review", ref, "--provider", "provider", "--target", "review"}, "--github-login is required"},
+		{[]string{"review", ref, "--human=false"}, "--provider and --target"},
+		{[]string{"review", ref, "--session=review-thread"}, "--provider and --target"},
+		{[]string{"review", ref, "--developer-human"}, "--developer-login is required"},
+		{[]string{"review", ref, "--developer-login", "dev"}, "--developer-session"},
+		{[]string{"review", ref, "--developer-provider", "provider", "--developer-target", "dev"}, "group [developer-provider developer-target developer-session]"},
+		{[]string{"review", ref, "--developer-human", "--developer-login", "dev", "--developer-command="}, "none of the others can be"},
+		{[]string{"review", ref, "--developer-human", "--developer-login", "dev", "--developer-provider", "provider", "--developer-target", "dev", "--developer-session", "thread"}, "none of the others can be"},
+		{[]string{"review", ref, "--developer-parent", "channel"}, "invalid flags"},
 	} {
 		if err := run(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: %v, want %q", tc.args, err, tc.want)
