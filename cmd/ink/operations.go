@@ -50,7 +50,7 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 	case "list":
 		command.Use, command.Args = "list", cobra.NoArgs
 	case "link", "assign":
-		assigneeFlags(command, &input.Assignee, &route, &input.Human, action == "link")
+		assigneeFlags(command, &input.Assignee, &route, &input.Human, action == "link", false, "")
 		if action == "assign" {
 			flags.StringVar(&input.Role, "role", "", "reviewer or developer (required)")
 			_ = command.MarkFlagRequired("role")
@@ -108,47 +108,64 @@ func workCommand(options *cliOptions, action string) *cobra.Command {
 	return command
 }
 
-func assigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route *execution.Route, human *bool, link bool) {
+func assigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route *execution.Route, human *bool, link, optional bool, prefix string) {
 	flags := cmd.Flags()
-	flags.BoolVar(human, "human", false, "assign a human (requires --github-login and excludes execution flags and --github-command)")
-	flags.StringVar(&assignee.GitHubLogin, "github-login", "", "assignee GitHub login")
-	flags.StringVar(&assignee.GitHubCommand, "github-command", "", "assignee GitHub CLI or App command")
-	flags.StringVar(&route.Provider, "provider", "", "execution provider (requires --target)")
-	flags.StringVar(&route.Target, "target", "", "execution target (requires --provider)")
-	flags.StringVar(&route.Session, "session", "", "existing execution session (requires --provider and --target)")
-	routeFlags := []string{"provider", "target", "session"}
+	login, command := "github-login", "github-command"
+	if prefix != "" {
+		login, command = prefix+"login", prefix+"command"
+	}
+	humanFlag, provider, target, session := prefix+"human", prefix+"provider", prefix+"target", prefix+"session"
+	flags.BoolVar(human, humanFlag, false, "assign a human (requires --"+login+" and excludes execution flags and --"+command+")")
+	flags.StringVar(&assignee.GitHubLogin, login, "", "assignee GitHub login")
+	flags.StringVar(&assignee.GitHubCommand, command, "", "assignee GitHub CLI or App command")
+	flags.StringVar(&route.Provider, provider, "", "execution provider (requires --"+target+")")
+	flags.StringVar(&route.Target, target, "", "execution target (requires --"+provider+")")
+	flags.StringVar(&route.Session, session, "", "existing execution session (requires --"+provider+" and --"+target+")")
+	routeFlags := []string{provider, target, session}
 	if link {
 		cmd.MarkFlagsRequiredTogether(routeFlags...)
-		flags.Lookup("provider").Usage = "execution provider (requires --target and --session)"
-		flags.Lookup("target").Usage = "execution target (requires --provider and --session)"
+		flags.Lookup(provider).Usage = "execution provider (requires --" + target + " and --" + session + ")"
+		flags.Lookup(target).Usage = "execution target (requires --" + provider + " and --" + session + ")"
 	} else {
 		flags.StringVar(&route.Parent, "parent", "", "parent for new execution sessions (requires --provider and --target)")
 		routeFlags = append(routeFlags, "parent")
-		cmd.MarkFlagsRequiredTogether("provider", "target")
-		cmd.MarkFlagsOneRequired("human", "provider", "target")
+		cmd.MarkFlagsRequiredTogether(provider, target)
+		if !optional {
+			cmd.MarkFlagsOneRequired(humanFlag, provider, target)
+		}
 	}
-	for _, flag := range append(routeFlags, "github-command") {
-		cmd.MarkFlagsMutuallyExclusive("human", flag)
+	for _, flag := range append(routeFlags, command) {
+		cmd.MarkFlagsMutuallyExclusive(humanFlag, flag)
 	}
 }
 
 func validateAssigneeFlags(cmd *cobra.Command, assignee *ink.Assignee, route execution.Route, human, link, reviewer bool) error {
-	flags := cmd.Flags()
+	if link && !human && !cmd.Flags().Changed("provider") {
+		route = routeFromEnv(os.Getenv)
+	}
+	return validateAssignee(assignee, route, human, link, reviewer, "")
+}
+
+func validateAssignee(assignee *ink.Assignee, route execution.Route, human, link, reviewer bool, prefix string) error {
 	assignee.GitHubLogin = strings.TrimSpace(assignee.GitHubLogin)
 	assignee.GitHubCommand = strings.TrimSpace(assignee.GitHubCommand)
 	if !human {
-		if link && !flags.Changed("provider") {
-			route = routeFromEnv(os.Getenv)
-		}
 		if !route.Valid(!link) {
-			if link {
+			switch {
+			case prefix != "":
+				return errors.New("--developer-provider, --developer-target and --developer-session are required for a developer route; pass --developer-human for a human developer")
+			case link:
 				return errors.New("link requires an execution route with provider, target and session; supply all three flags or INK_PROVIDER, INK_TARGET and INK_SESSION, or pass --human")
+			default:
+				return errors.New("--provider and --target are required for an execution route; pass --human for a human assignee")
 			}
-			return errors.New("--provider and --target are required for an execution route; pass --human for a human assignee")
 		}
 		assignee.Route = &route
 	}
 	if (human || reviewer) && assignee.GitHubLogin == "" {
+		if prefix != "" {
+			return errors.New("--developer-login is required with --developer-human")
+		}
 		return errors.New("--github-login is required for a human assignee or a reviewer")
 	}
 	return nil

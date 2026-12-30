@@ -7,36 +7,61 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/wujinhjun/ink-commons/internal/execution"
 	"github.com/wujinhjun/ink-commons/internal/ink"
 )
 
 func review(options *cliOptions) *cobra.Command {
-	command := &cobra.Command{Use: "review PR_URL|OWNER/REPO#NUMBER", Short: "Assign a reviewer", Args: cobra.ExactArgs(1)}
-	change := struct {
+	command := &cobra.Command{Use: "review PR_URL|OWNER/REPO#NUMBER", Short: "Submit a pull request for review", Args: cobra.ExactArgs(1)}
+	type assigneeInput struct {
 		ink.Assignee
-		Human bool   `json:"human,omitempty"`
-		Role  string `json:"role"`
-	}{Role: "reviewer"}
-	var route execution.Route
-	assigneeFlags(command, &change.Assignee, &route, &change.Human, false)
-	command.Flags().Lookup("github-login").Usage = "reviewer GitHub login (required)"
-	_ = command.MarkFlagRequired("github-login")
+		Human bool `json:"human,omitempty"`
+	}
+	var change struct {
+		assigneeInput
+		Developer       *assigneeInput   `json:"developer,omitempty"`
+		DeveloperOrigin *execution.Route `json:"developer_origin,omitempty"`
+	}
+	var reviewerRoute, developerRoute execution.Route
+	var developer assigneeInput
+	assigneeFlags(command, &change.Assignee, &reviewerRoute, &change.Human, false, true, "")
+	assigneeFlags(command, &developer.Assignee, &developerRoute, &developer.Human, true, true, "developer-")
 
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		path, err := workPath(args[0])
 		if err != nil {
 			return err
 		}
-		if err := validateAssigneeFlags(cmd, &change.Assignee, route, change.Human, false, true); err != nil {
-			return err
+		var reviewerSet, developerSet bool
+		cmd.Flags().Visit(func(flag *pflag.Flag) {
+			switch flag.Name {
+			case "human", "github-login", "github-command", "provider", "target", "session", "parent":
+				reviewerSet = true
+			default:
+				developerSet = developerSet || strings.HasPrefix(flag.Name, "developer-")
+			}
+		})
+		if reviewerSet {
+			if err := validateAssigneeFlags(cmd, &change.Assignee, reviewerRoute, change.Human, false, true); err != nil {
+				return err
+			}
+		}
+		if developerSet {
+			if err := validateAssignee(&developer.Assignee, developerRoute, developer.Human, true, false, "developer-"); err != nil {
+				return err
+			}
+			change.Developer = &developer
+		} else if origin := routeFromEnv(os.Getenv); origin.Valid(false) {
+			change.DeveloperOrigin = &origin
 		}
 		var work ink.Work
-		if err := options.request(cmd.Context(), http.MethodPost, path+"/assign", change, &work); err != nil {
+		if err := options.request(cmd.Context(), http.MethodPost, path+"/review", change, &work); err != nil {
 			return err
 		}
 		if options.json {

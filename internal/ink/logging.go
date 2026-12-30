@@ -52,6 +52,8 @@ func errorDiagnostic(err error) (string, bool) {
 	switch e := err.(type) {
 	case diagnosticError:
 		return string(e), true
+	case githubStatusError:
+		return e.Error(), true
 	case execution.AdapterTransportError:
 		return e.Error(), true
 	case execution.HTTPStatusError:

@@ -29,6 +29,40 @@ type workChange struct {
 	Route         *execution.Route `json:"route,omitempty"`
 }
 
+// Pointer fields distinguish an omitted reviewer from an incomplete override.
+type reviewChange struct {
+	Human           *bool            `json:"human"`
+	GitHubLogin     *string          `json:"github_login"`
+	GitHubCommand   *string          `json:"github_command"`
+	Route           *execution.Route `json:"route"`
+	DeveloperOrigin *execution.Route `json:"developer_origin"`
+	Developer       *assigneeChange  `json:"developer"`
+}
+
+type assigneeChange struct {
+	Human         bool             `json:"human,omitempty"`
+	GitHubLogin   string           `json:"github_login,omitempty"`
+	GitHubCommand string           `json:"github_command,omitempty"`
+	Route         *execution.Route `json:"route,omitempty"`
+}
+
+func (change reviewChange) reviewer() *workChange {
+	if change.Human == nil && change.GitHubLogin == nil && change.GitHubCommand == nil && change.Route == nil {
+		return nil
+	}
+	reviewer := &workChange{Role: "reviewer", Route: change.Route}
+	if change.Human != nil {
+		reviewer.Human = *change.Human
+	}
+	if change.GitHubLogin != nil {
+		reviewer.GitHubLogin = *change.GitHubLogin
+	}
+	if change.GitHubCommand != nil {
+		reviewer.GitHubCommand = *change.GitHubCommand
+	}
+	return reviewer
+}
+
 type apiError struct {
 	status  int
 	message string
@@ -223,28 +257,37 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 	}
 	action := r.PathValue("action")
 	var change workChange
-	if r.Method == http.MethodPost && action != "retry" {
-		if err := decode(w, r, &change); err != nil {
-			fail(w, err)
-			return
+	var review reviewChange
+	var reviewer *workChange
+	switch {
+	case action == "review":
+		err = decode(w, r, &review)
+		if err == nil {
+			reviewer = review.reviewer()
+			err = s.validateReviewChange(review, reviewer)
 		}
-		if action == "link" || action == "assign" {
-			if err := change.validateAssignee(); err != nil {
-				fail(w, err)
-				return
-			}
-		}
-		if change.Route != nil {
-			allocate := action == "assign" && (change.Role == "reviewer" || change.Role == "developer")
-			if err := execution.ValidateDestination(s.providers, *change.Route, allocate); err != nil {
-				fail(w, apiError{400, "invalid execution destination: " + err.Error()})
-				return
-			}
+	case r.Method == http.MethodPost && action != "retry":
+		err = decode(w, r, &change)
+		if err == nil {
+			err = s.validateWorkChange(action, change)
 		}
 	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	id := key(repo, number)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	work, err := s.store.loadWork(key(repo, number))
+	work, err := s.store.loadWork(id)
+	if err == nil && work == nil && (action == "review" || action == "link") {
+		s.mu.Unlock()
+		err = s.ensureObservedPull(r.Context(), repo, number)
+		s.mu.Lock()
+		if err == nil {
+			work, err = s.store.loadWork(id)
+		}
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -262,98 +305,215 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if action == "review" {
+		err = s.submitReview(work, effective.Repository, review, reviewer)
+	} else {
+		err = s.changeWork(work, effective.Repository, action, change)
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, 200, work)
+}
+
+func (s *Service) validateWorkChange(action string, change workChange) error {
+	if action == "link" || action == "assign" {
+		if err := change.validateAssignee(); err != nil {
+			return err
+		}
+	}
+	if change.Route != nil {
+		allocate := action == "assign" && (change.Role == "reviewer" || change.Role == "developer")
+		if err := execution.ValidateDestination(s.providers, *change.Route, allocate); err != nil {
+			return apiError{400, "invalid execution destination: " + err.Error()}
+		}
+	}
+	return nil
+}
+
+func (change assigneeChange) workChange() workChange {
+	return workChange{Human: change.Human, GitHubLogin: change.GitHubLogin, GitHubCommand: change.GitHubCommand, Route: change.Route}
+}
+
+func (s *Service) validateReviewChange(review reviewChange, reviewer *workChange) error {
+	if review.Developer != nil && review.DeveloperOrigin != nil {
+		return apiError{400, "developer and developer_origin are mutually exclusive"}
+	}
+	if review.Developer != nil {
+		if err := s.validateWorkChange("link", review.Developer.workChange()); err != nil {
+			return err
+		}
+	}
+	if reviewer != nil {
+		return s.validateWorkChange("assign", *reviewer)
+	}
+	return nil
+}
+
+// Caller holds s.mu. Link and reviewer changes are saved together.
+func (s *Service) submitReview(work *Work, repo Repository, review reviewChange, reviewer *workChange) error {
+	linkedNow := !work.Linked
+	var developer workChange
+	if review.Developer != nil {
+		developer = review.Developer.workChange()
+		if work.Linked {
+			if err := checkLinkedDeveloper(work, developer); err != nil {
+				return err
+			}
+		}
+	}
+	if linkedNow {
+		if s.delivering[key(work.Repo, work.Pull.Number)] {
+			return apiError{409, "delivery in progress"}
+		}
+		switch {
+		case review.Developer != nil:
+			linkDeveloper(work, developer.assignee())
+		case review.DeveloperOrigin != nil:
+			origin := review.DeveloperOrigin
+			if err := execution.ValidateDestination(s.providers, *origin, false); err != nil {
+				return apiError{400, "invalid developer origin: " + err.Error()}
+			}
+			work.Linked, work.Origin, work.Developer = true, origin, Assignee{Route: origin}
+			work.DeveloperOverride = nil
+		default:
+			return apiError{409, "link the PR first with ink work link, set INK_PROVIDER, INK_TARGET and INK_SESSION, or supply --developer-* flags"}
+		}
+	}
+	if reviewer != nil {
+		if linkedNow {
+			// Resolve the route as for assign, but always validate and derive the initial task.
+			replayReviewer(work, repo, reviewer)
+			return s.applyWorkChange(work, repo, "assign", *reviewer)
+		}
+		return s.changeWork(work, repo, "assign", *reviewer)
+	}
+	refresh := linkedNow || (strings.TrimSpace(work.Reviewer.GitHubLogin) == "" && !s.delivering[key(work.Repo, work.Pull.Number)])
+	if refresh {
+		s.refreshPendingConfig(work, repo)
+	}
+	if strings.TrimSpace(work.Reviewer.GitHubLogin) == "" {
+		return apiError{400, "no reviewer configured; supply reviewer flags or configure reviewer_login"}
+	}
+	if refresh {
+		work.Version++
+		work.derive(s.now())
+		return s.saveWorkChange(work)
+	}
+	return nil
+}
+
+func linkDeveloper(work *Work, developer Assignee) {
+	work.Linked, work.Origin, work.Developer = true, developer.Route, developer
+	work.DeveloperOverride = cloneAssignee(developer)
+}
+
+func checkLinkedDeveloper(work *Work, change workChange) error {
+	if !sameAssignee(work.Developer, change.assignee()) {
+		return apiError{409, "PR already linked; use ink work assign --role developer to update the developer assignment"}
+	}
+	return nil
+}
+
+func (s *Service) changeWork(work *Work, repo Repository, action string, change workChange) error {
 	if action == "link" && work.Linked {
-		if !sameAssignee(work.Developer, change.assignee()) {
-			fail(w, apiError{409, "PR already linked; use ink work assign --role developer to update the developer assignment"})
-			return
-		}
-		reply(w, 200, work)
-		return
+		return checkLinkedDeveloper(work, change)
 	}
-	// Return an existing reviewer assignment even during delivery so a
-	// repeated request cannot reset the task or allocate another session.
-	if action == "assign" && change.Role == "reviewer" && work.Linked {
-		configured := work.ReviewerOverride
-		if configured == nil && work.RoundConfig != nil && work.RoundConfig.SHA == work.Pull.Head.SHA {
-			configured = &work.RoundConfig.Reviewer
-		}
+	// Replays preserve the active reviewer task and its session, including during delivery.
+	if action == "assign" && change.Role == "reviewer" && work.Linked && replayReviewer(work, repo, &change) {
 		requested := change.assignee()
-		currentRoute := work.Reviewer.Route
-		hasSession := currentRoute != nil && currentRoute.Session != ""
-		if hasSession && requested.Route != nil && requested.Route.Parent == "" && sameReviewer(work.Reviewer, requested) {
-			// Keep the bound parent for a replay. If placement resolved a
-			// parentless policy, preserve that policy for subsequent rounds.
-			if configured == nil || configured.Route == nil || configured.Route.Parent != "" || !sameReviewer(*configured, requested) {
-				change.Route = cloneRoute(requested.Route)
-				change.Route.Parent = currentRoute.Parent
-			}
-		} else if strings.EqualFold(requested.GitHubLogin, effective.Repository.ReviewerLogin) {
-			change.Route = allocationRoute(effective.Repository, requested.Route)
+		if work.ReviewerOverride == nil || !bytes.Equal(jsonValue(work.ReviewerOverride), jsonValue(requested)) {
+			work.ReviewerOverride = cloneAssignee(requested)
+			work.Version++
+			return s.store.saveWork(work)
 		}
-		requested.Route = change.Route
-		sameAssignment := sameReviewer(work.Reviewer, requested)
-		if !sameAssignment && !hasSession && requested.Route != nil && requested.Route.Session == "" {
-			sameAssignment = configured != nil && sameReviewer(*configured, requested)
+		return nil
+	}
+	if s.delivering[key(work.Repo, work.Pull.Number)] {
+		return apiError{409, "delivery in progress"}
+	}
+	return s.applyWorkChange(work, repo, action, change)
+}
+
+func replayReviewer(work *Work, repository Repository, change *workChange) bool {
+	configured := work.ReviewerOverride
+	if configured == nil && work.RoundConfig != nil && work.RoundConfig.SHA == work.Pull.Head.SHA {
+		configured = &work.RoundConfig.Reviewer
+	}
+	requested := change.assignee()
+	currentRoute := work.Reviewer.Route
+	hasSession := currentRoute != nil && currentRoute.Session != ""
+	if hasSession && requested.Route != nil && requested.Route.Parent == "" && sameReviewer(work.Reviewer, requested) {
+		// Keep the bound parent for a replay. If placement resolved a
+		// parentless policy, preserve that policy for subsequent rounds.
+		if configured == nil || configured.Route == nil || configured.Route.Parent != "" || !sameReviewer(*configured, requested) {
+			change.Route = cloneRoute(requested.Route)
+			change.Route.Parent = currentRoute.Parent
 		}
-		if requested.GitHubLogin != "" && sameAssignment {
-			// Equal values still express an explicit PR override. Preserve the active
-			// task/session while recording that future rounds must not inherit.
-			if work.ReviewerOverride == nil || !bytes.Equal(jsonValue(work.ReviewerOverride), jsonValue(requested)) {
-				work.ReviewerOverride = cloneAssignee(requested)
-				work.Version++
-				if err := s.store.saveWork(work); err != nil {
-					fail(w, err)
-					return
-				}
-			}
-			reply(w, 200, work)
-			return
+	} else if strings.EqualFold(requested.GitHubLogin, repository.ReviewerLogin) {
+		change.Route = allocationRoute(repository, requested.Route)
+	}
+	requested.Route = change.Route
+	sameAssignment := sameReviewer(work.Reviewer, requested)
+	if !sameAssignment && !hasSession && requested.Route != nil && requested.Route.Session == "" {
+		sameAssignment = configured != nil && sameReviewer(*configured, requested)
+	}
+	return requested.GitHubLogin != "" && sameAssignment
+}
+
+func (s *Service) applyWorkChange(work *Work, repository Repository, action string, change workChange) error {
+	if action == "assign" {
+		if err := s.validateAssignment(work, repository, change); err != nil {
+			return err
 		}
 	}
-	if s.delivering[key(repo, number)] {
-		fail(w, apiError{409, "delivery in progress"})
-		return
+	if err := applyChange(work, action, change, s.now()); err != nil {
+		return err
 	}
-	if action == "assign" && !work.Linked {
-		fail(w, apiError{409, "link the PR first"})
-		return
+	return s.saveWorkChange(work)
+}
+
+func (s *Service) saveWorkChange(work *Work) error {
+	s.refreshWorkflow(work, s.now())
+	return s.store.saveWork(work)
+}
+
+func (s *Service) validateAssignment(work *Work, repository Repository, change workChange) error {
+	if !work.Linked {
+		return apiError{409, "link the PR first"}
 	}
-	if action == "assign" && change.Route != nil && change.Route.Session == "" {
+	if change.Route != nil && change.Route.Session == "" {
 		if t := work.Task; t != nil && t.Role == change.Role {
 			state := t.Preparation
 			if t.Handoff != nil {
 				state = &t.Handoff.Wake
 			}
 			if state != nil && state.Preparation == "preparing" {
-				fail(w, apiError{409, "conversation allocation is unresolved; bind a verified session before reassigning"})
-				return
+				return apiError{409, "conversation allocation is unresolved; bind a verified session before reassigning"}
 			}
 		}
 		if change.Role == "developer" {
 			preparation := execution.Delivery{Role: "developer", Source: work.Origin}
 			if err := execution.ValidatePreparation(s.providers, *change.Route, preparation); err != nil {
-				fail(w, apiError{400, err.Error()})
-				return
+				return apiError{400, err.Error()}
 			}
 		}
 	}
-	if action == "assign" && change.Role == "reviewer" && change.Route != nil {
+	if change.Role == "reviewer" && change.Route != nil {
 		route := *change.Route
 		preparation := execution.Delivery{Role: "reviewer", Source: reviewSource(work)}
-		repository := effective.Repository
+
 		repository.ReviewerRoute = change.Route
 		if err := repository.ValidateReviewFeatures(); err != nil {
-			fail(w, apiError{400, err.Error()})
-			return
+			return apiError{400, err.Error()}
 		}
 		if err := s.validateEffective(repository); err != nil {
-			fail(w, apiError{400, err.Error()})
-			return
+			return apiError{400, err.Error()}
 		}
 		if repository.Review != nil && repository.Review.Context.ThreadHistory {
 			if err := s.validateHistorySource(preparation.Source); err != nil {
-				fail(w, apiError{400, err.Error()})
-				return
+				return apiError{400, err.Error()}
 			}
 		}
 		if repository.Review != nil {
@@ -365,26 +525,15 @@ func (s *Service) work(w http.ResponseWriter, r *http.Request) {
 			binding.source = *preparation.Source
 		}
 		if err := validatePlacementInput(binding); err != nil {
-			fail(w, apiError{400, err.Error()})
-			return
+			return apiError{400, err.Error()}
 		}
 		if route.Session == "" || preparation.RequireSameChannel {
 			if err := execution.ValidatePreparation(s.providers, route, preparation); err != nil {
-				fail(w, apiError{400, err.Error()})
-				return
+				return apiError{400, err.Error()}
 			}
 		}
 	}
-	if err := applyChange(work, action, change, s.now()); err != nil {
-		fail(w, err)
-		return
-	}
-	s.refreshWorkflow(work, s.now())
-	if err := s.store.saveWork(work); err != nil {
-		fail(w, err)
-		return
-	}
-	reply(w, 200, work)
+	return nil
 }
 
 func (change workChange) validateAssignee() error {
@@ -409,8 +558,7 @@ func applyChange(work *Work, action string, change workChange, now time.Time) er
 	assignee := change.assignee()
 	switch action {
 	case "link":
-		work.Linked, work.Origin, work.Developer = true, change.Route, assignee
-		work.DeveloperOverride = cloneAssignee(assignee)
+		linkDeveloper(work, assignee)
 	case "assign":
 		if !work.Linked {
 			return apiError{409, "link the PR first"}

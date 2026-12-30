@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,24 +29,46 @@ type pullKey struct {
 // from the sync worker and release it when their work ends.
 type pullLocks struct {
 	mu   sync.Mutex
-	busy map[pullKey]struct{}
+	busy map[pullKey]chan struct{}
 }
 
 func (l *pullLocks) tryLock(id pullKey) (func(), bool) {
+	unlock, wait := l.reserve(id)
+	return unlock, wait == nil
+}
+
+func (l *pullLocks) lock(ctx context.Context, id pullKey) (func(), error) {
+	for ctx.Err() == nil {
+		unlock, wait := l.reserve(id)
+		if wait == nil {
+			return unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-wait:
+		}
+	}
+	return nil, ctx.Err()
+}
+
+// reserve either owns the key or returns the current holder's completion signal.
+func (l *pullLocks) reserve(id pullKey) (func(), <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, busy := l.busy[id]; busy {
-		return nil, false
+	if wait := l.busy[id]; wait != nil {
+		return nil, wait
 	}
 	if l.busy == nil {
-		l.busy = make(map[pullKey]struct{})
+		l.busy = make(map[pullKey]chan struct{})
 	}
-	l.busy[id] = struct{}{}
+	done := make(chan struct{})
+	l.busy[id] = done
 	return func() {
 		l.mu.Lock()
 		delete(l.busy, id)
+		close(done)
 		l.mu.Unlock()
-	}, true
+	}, nil
 }
 
 func (l *pullLocks) activeRepository(repo string) bool {
@@ -292,6 +315,51 @@ func (s *Service) registeredForPoll(ctx context.Context, repo string) (bool, err
 	return found != 0, err
 }
 
+// ensureObservedPull is called without s.mu. Polling and on-demand reads share
+// a reservation so concurrent requests can reuse the first saved observation.
+func (s *Service) ensureObservedPull(ctx context.Context, repo string, number int) error {
+	unlock, err := s.pullLocks.lock(ctx, pullKey{repo, number})
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	id := key(repo, number)
+	for range 2 {
+		work, err := s.store.loadWork(id)
+		if err != nil || work != nil {
+			return err
+		}
+		registered, err := s.registeredForPoll(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if !registered {
+			return apiError{404, "repository is not registered"}
+		}
+		observed, err := s.observePull(ctx, Repository{Repo: repo}, number)
+		if err != nil {
+			var upstream pullReadError
+			if errors.As(err, &upstream) {
+				var status githubStatusError
+				if errors.As(err, &status) && status == http.StatusNotFound {
+					return apiError{404, "PR not found on GitHub"}
+				}
+				return apiError{502, "could not read PR from GitHub"}
+			}
+			return err
+		}
+		if observed != nil {
+			return nil
+		}
+	}
+	return apiError{409, "PR changed while being observed; retry the request"}
+}
+
+type pullReadError struct{ error }
+
+func (e pullReadError) Unwrap() error { return e.error }
+
 type observationKey struct{}
 
 type prObservation struct {
@@ -317,7 +385,7 @@ func (s *Service) observePull(ctx context.Context, repo Repository, number int) 
 	var pull Pull
 	observer := s.up.observer()
 	if _, err := observer.gitHubGet(ctx, path, &pull); err != nil {
-		return nil, err
+		return nil, pullReadError{err}
 	}
 	if pull.Number != number || (pull.State != "closed" && (pull.State != "open" || !validSHA(pull.Head.SHA))) {
 		return nil, nil
@@ -326,11 +394,11 @@ func (s *Service) observePull(ctx context.Context, repo Repository, number int) 
 	if pull.State == "open" && !pull.Draft {
 		reviews, err = listPages[Review](ctx, observer, path+"/reviews")
 		if err != nil {
-			return nil, err
+			return nil, pullReadError{err}
 		}
 		var current Pull
 		if _, err := observer.gitHubGet(ctx, path, &current); err != nil {
-			return nil, err
+			return nil, pullReadError{err}
 		}
 		if current.Number != number || current.Head.SHA != pull.Head.SHA || current.State != pull.State || current.Draft != pull.Draft {
 			return nil, nil
