@@ -28,6 +28,7 @@ type doctorCheck struct {
 func doctorCommand(options *cliOptions) *cobra.Command {
 	command := &cobra.Command{Use: "doctor", Short: "Check local state, configuration and daemon health", Args: cobra.NoArgs}
 	path := command.Flags().String("config", "config.json", "static configuration file to diagnose")
+	checkout := command.Flags().String("checkout", "", "Git checkout whose hooks to check")
 	command.RunE = func(cmd *cobra.Command, _ []string) error {
 		summary := struct {
 			OK     bool          `json:"ok"`
@@ -85,6 +86,19 @@ func doctorCommand(options *cliOptions) *cobra.Command {
 			if len(warnings) == 0 {
 				record(doctorCheck{Name: "reviewer_route", Status: "ok"}, nil)
 			}
+		}
+		if cmd.Flags().Changed("checkout") {
+			check := doctorCheck{Name: "hook", Status: "ok"}
+			hooks, err := openCheckoutHooks(*checkout)
+			if err == nil {
+				var report hookReport
+				report, err = hooks.status()
+				if err == nil && report.Status != "installed" {
+					check.Status = "warning"
+					check.Message = fmt.Sprintf("Git hook is %s. Run ink hook install --checkout %q.", report.Status, *checkout)
+				}
+			}
+			record(check, err)
 		}
 		if options.json {
 			if err := printJSON(summary); err != nil {

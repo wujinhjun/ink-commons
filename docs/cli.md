@@ -62,15 +62,20 @@ ink repo remove owner/repo --json
 
 | Command | Operation |
 | --- | --- |
-| `ink doctor [--config FILE]` | Reports `state`, `config`, `healthz`, `self_check`, and `reviewer_route` under `checks`. Reviewer route warnings leave the result healthy. A failed check sets JSON `ok` to false and exits nonzero after emitting the report. Config validation uses the local environment and defaults to `config.json` when present. |
+| `ink doctor [--config FILE] [--checkout DIR]` | Reports `state`, `config`, `healthz`, `self_check`, and `reviewer_route` under `checks`. An explicit `--checkout` adds a `hook` check. An installed hook reports `ok`. A hijacked, missing, or unmanaged hook reports a warning with an install command. Warnings leave the result healthy. A failed check sets JSON `ok` to false and exits nonzero after emitting the report. Config validation uses the local environment and defaults to `config.json` when present. |
 | `ink serve [--config FILE] [--config-only] [--poll-gate FILE]` | Runs the daemon. Config-only mode permits selected local operations while the polling gate is closed. With `--poll-gate`, polling waits until the specified file exists. With `--json`, a clean shutdown emits a stopped receipt. Daemon logs go to stderr. |
 | `ink state init` | Creates a state database in a fresh directory. |
 | `ink state backup --output FILE` | Writes a SQLite snapshot while the daemon is stopped. |
 | `ink state export --output FILE` | Writes a JSON ledger snapshot while the daemon is stopped. |
 | `ink init [--check] [--skills-dir DIR]` | Installs or verifies the workflow skill for the current user. `skills` is an alias. An explicit `--data DIR` stores the skill bundle under `DIR/skills`. |
-| `ink hook install [--checkout DIR]` | Installs the optional pre-push provenance hook. |
-| `ink hook status [--checkout DIR] [--repo OWNER/REPO]` | Reports the hook's status. |
+| `ink hook install [--checkout DIR] [--json]` | Installs or reattaches the optional pre-push provenance hook. |
+| `ink hook status [--checkout DIR] [--repo OWNER/REPO] [--json]` | Reports `installed`, `missing`, `unmanaged`, `hijacked`, or `unknown` when the checkout's origin push URLs do not match `--repo`. JSON also reports the mode and hook paths when available. |
+| `ink hook uninstall [--checkout DIR] [--json]` | Removes the Ink hook, restores a backed-up pre-push hook or the original hooks configuration, and removes Ink's dispatcher entries. |
 | `ink version` | Prints the commit revision. JSON includes `version` and `revision`. |
+
+Hook installation defaults to the current checkout. With Git's default hooks path, Ink installs directly or backs up an existing pre-push hook as `pre-push.ink-legacy`. With a custom `core.hooksPath` such as Husky's `.husky/_`, Ink installs a dispatcher under the Git common directory and forwards hooks to the upstream path. Relative upstream paths resolve in the worktree running the hook. The upstream pre-push hook gets the original arguments and complete push input first. Its exit status controls whether the push continues, and an Ink registration failure allows the push to continue.
+
+A `hijacked` status means the checkout now uses another hooks path. This can happen when Husky's prepare script runs again. Rerun `ink hook install --checkout DIR` to reattach the dispatcher. When the new path differs from the recorded path, Ink records it as the upstream.
 
 ## Agent handoff and workspaces
 

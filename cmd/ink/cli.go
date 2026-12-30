@@ -102,7 +102,7 @@ func cli() (*cliOptions, *cobra.Command) {
 			&cobra.Command{Use: "export", Short: "Export central policy", Args: cobra.NoArgs,
 				RunE: func(_ *cobra.Command, args []string) error { return options.exportConfiguration(args) }}),
 		commandGroup("task", "Manage cooperative task handoffs", []string{"claim", "status", "submit", "retry"}, options, taskCommand),
-		commandGroup("hook", "Manage the Git pre-push hook", []string{"install", "status"}, options, hookCommand),
+		commandGroup("hook", "Manage the Git pre-push hook", []string{"install", "status", "uninstall"}, options, hookCommand),
 		commandGroup("workspace", "Manage Git workspaces", []string{"list", "acquire", "release", "remove"}, options, workspaceCommand),
 		commandGroup("state", "Initialize or snapshot the state database", []string{"init", "backup", "export"}, options, stateCommand),
 		commandGroup("notification", "Inspect or acknowledge notifications", []string{"ack", "status"}, options, notificationCommand),

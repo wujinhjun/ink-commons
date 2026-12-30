@@ -133,15 +133,7 @@ The installed hook resolves the `ink` binary in this order:
 2. `ink` on `PATH` (for example `/usr/local/bin/ink` from a release installation).
 3. `$HOME/.local/lib/ink-commons/ink` (fallback for user-local installations).
 
-You can also install [`scripts/ink-pre-push`](../scripts/ink-pre-push) directly as an executable `pre-push` hook at `$(git rev-parse --git-path hooks/pre-push)`. When wrapping an existing `pre-push` hook, buffer stdin so both hooks receive the ref updates and preserve the existing hook's exit code:
-
-```sh
-updates=$(mktemp) || exit 1
-trap 'rm -f "$updates"' EXIT
-cat > "$updates" || exit 1
-/absolute/path/to/existing-pre-push "$@" < "$updates" || exit "$?"
-"${INK_BIN:-ink}" pre-push "$2" < "$updates" || :
-```
+Installation chains an existing pre-push hook automatically and uses a dispatcher for a custom `core.hooksPath` such as Husky's. Rerun `ink hook install` if another tool changes the configured path and status reports `hijacked`. Use `ink hook uninstall` to remove Ink's hook and restore the previous configuration. See the [CLI hook and doctor commands](cli.md#health-state-and-setup).
 
 ## 7. Verification, Staged Cutover, and Backups
 
