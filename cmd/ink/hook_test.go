@@ -502,6 +502,38 @@ func TestDispatcherRestoresInheritedAndWorktreeConfiguration(t *testing.T) {
 	})
 }
 
+func TestDispatcherExpandsHomeInUpstreamPath(t *testing.T) {
+	dir := newHookCheckout(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	log := hookLog(t)
+	const configured = "~/home hooks"
+	writeTestHook(t, filepath.Join(home, "home hooks", "pre-commit"),
+		`printf 'home hook\n' >> "$HOOK_LOG"`+"\n", 0700)
+	hookGit(t, dir, "config", "--local", "core.hooksPath", configured)
+
+	checkHook := func(stage string) {
+		t.Helper()
+		hookGit(t, dir, "hook", "run", "pre-commit")
+		if got, err := os.ReadFile(log); err != nil || string(got) != "home hook\n" {
+			t.Fatalf("%s: expected home hook, got %q (%v)", stage, got, err)
+		}
+		if err := os.Remove(log); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkHook("before install")
+	if got := hookCLI(t, "install", dir); got.Status != "installed" || got.Upstream != configured {
+		t.Fatalf("unexpected dispatcher state: %+v", got)
+	}
+	checkHook("after install")
+	hookCLI(t, "uninstall", dir)
+	if got := hookGit(t, dir, "config", "--local", "--get", "core.hooksPath"); got != configured {
+		t.Fatalf("uninstall did not restore the original path: %q", got)
+	}
+	checkHook("after uninstall")
+}
+
 func TestUninstallDisplacedDispatcherPreservesReplacement(t *testing.T) {
 	for _, scope := range []string{"local", "worktree"} {
 		t.Run(scope, func(t *testing.T) {

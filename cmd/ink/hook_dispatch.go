@@ -23,7 +23,7 @@ export INK_HOOK_DISPATCHING
 hook=${0##*/}
 upstream=
 if configured=$(git config `
-const dispatcherSuffix = ` --get ink.upstreamHooksPath && printf .); then
+const dispatcherSuffix = ` --type=path --get ink.upstreamHooksPath && printf .); then
   # Strip the sentinel and Git's newline without trimming the value.
   configured=${configured%?}
   configured=${configured%?}
