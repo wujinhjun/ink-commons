@@ -396,6 +396,11 @@ func (s *Service) submitReview(work *Work, repo Repository, review reviewChange,
 	if strings.TrimSpace(work.Reviewer.GitHubLogin) == "" {
 		return apiError{400, "no reviewer configured; supply reviewer flags or configure reviewer_login"}
 	}
+	if linkedNow {
+		if err := s.validateReviewerRoute(work, repo, work.Reviewer.Route); err != nil {
+			return err
+		}
+	}
 	if refresh {
 		work.Version++
 		work.derive(s.now())
@@ -500,37 +505,46 @@ func (s *Service) validateAssignment(work *Work, repository Repository, change w
 			}
 		}
 	}
-	if change.Role == "reviewer" && change.Route != nil {
-		route := *change.Route
-		preparation := execution.Delivery{Role: "reviewer", Source: reviewSource(work)}
+	if change.Role == "reviewer" {
+		return s.validateReviewerRoute(work, repository, change.Route)
+	}
+	return nil
+}
 
-		repository.ReviewerRoute = change.Route
-		if err := repository.ValidateReviewFeatures(); err != nil {
+// Validate the selected route locally before recording an assignment or origin.
+// Conversation placement itself is resolved by the delivery worker.
+func (s *Service) validateReviewerRoute(work *Work, repository Repository, route *execution.Route) error {
+	if route == nil {
+		return nil
+	}
+	preparation := execution.Delivery{Role: "reviewer", Source: reviewSource(work)}
+
+	repository.ReviewerRoute = route
+	if err := repository.ValidateReviewFeatures(); err != nil {
+		return apiError{400, err.Error()}
+	}
+	if err := s.validateEffective(repository); err != nil {
+		return apiError{400, err.Error()}
+	}
+	if repository.Review != nil && repository.Review.Context.ThreadHistory {
+		if err := s.validateHistorySource(preparation.Source); err != nil {
 			return apiError{400, err.Error()}
 		}
-		if err := s.validateEffective(repository); err != nil {
+	}
+	if repository.Review != nil {
+		preparation.RequireSameChannel = repository.Review.RequireSameChannel
+		preparation.ReuseDevelopmentThread = repository.Review.ReuseDevelopmentThread
+	}
+	binding := reviewChannelBinding{route: *route, requireSame: preparation.RequireSameChannel, reuseThread: preparation.ReuseDevelopmentThread}
+	if preparation.Source != nil {
+		binding.source = *preparation.Source
+	}
+	if err := validatePlacementInput(binding); err != nil {
+		return apiError{400, err.Error()}
+	}
+	if route.Session == "" || preparation.RequireSameChannel {
+		if err := execution.ValidatePreparation(s.providers, *route, preparation); err != nil {
 			return apiError{400, err.Error()}
-		}
-		if repository.Review != nil && repository.Review.Context.ThreadHistory {
-			if err := s.validateHistorySource(preparation.Source); err != nil {
-				return apiError{400, err.Error()}
-			}
-		}
-		if repository.Review != nil {
-			preparation.RequireSameChannel = repository.Review.RequireSameChannel
-			preparation.ReuseDevelopmentThread = repository.Review.ReuseDevelopmentThread
-		}
-		binding := reviewChannelBinding{route: route, requireSame: preparation.RequireSameChannel, reuseThread: preparation.ReuseDevelopmentThread}
-		if preparation.Source != nil {
-			binding.source = *preparation.Source
-		}
-		if err := validatePlacementInput(binding); err != nil {
-			return apiError{400, err.Error()}
-		}
-		if route.Session == "" || preparation.RequireSameChannel {
-			if err := execution.ValidatePreparation(s.providers, route, preparation); err != nil {
-				return apiError{400, err.Error()}
-			}
 		}
 	}
 	return nil

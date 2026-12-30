@@ -216,6 +216,26 @@ func TestReviewLinksOriginWithDefaultReviewer(t *testing.T) {
 	}
 }
 
+func TestReviewRejectsIncompatibleOriginWithDefaultReviewer(t *testing.T) {
+	s, repo, pull := reviewAPIFixture(t, &ReviewFeatures{RequireSameChannel: true})
+	if err := s.observe(repo, pull, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := jsonValue(observedWork(t, s))
+	badOrigin := `{"provider":"other","target":"dev","session":"dev-thread"}`
+	assertWorkResponse(t, postReview(s, `{"developer_origin":`+badOrigin+`}`), 400, "same provider")
+	if !bytes.Equal(before, jsonValue(observedWork(t, s))) {
+		t.Fatal("failed default reviewer validation changed stored work")
+	}
+
+	assertWorkResponse(t, postReview(s, `{"developer_origin":`+reviewOrigin+`}`), 200, "")
+	w := observedWork(t, s)
+	if !w.Linked || w.Origin == nil || w.Origin.Provider != "chat" ||
+		w.ReviewerOverride != nil || w.Task == nil || w.Task.Delivery != "pending" {
+		t.Fatalf("compatible retry did not use default reviewer and link the developer: %+v", w)
+	}
+}
+
 func TestReviewLinksOriginWithReviewerOverride(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
