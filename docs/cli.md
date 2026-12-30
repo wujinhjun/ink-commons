@@ -73,9 +73,9 @@ ink repo remove owner/repo --json
 | `ink hook uninstall [--checkout DIR] [--json]` | Removes the Ink hook, restores a backed-up pre-push hook or the original hooks configuration, and removes Ink's dispatcher entries. |
 | `ink version` | Prints the commit revision. JSON includes `version` and `revision`. |
 
-Hook installation defaults to the current checkout. With Git's default hooks path, Ink installs directly or backs up an existing pre-push hook as `pre-push.ink-legacy`. With a custom `core.hooksPath` such as Husky's `.husky/_`, Ink installs a dispatcher under the Git common directory and forwards hooks to the upstream path. Relative upstream paths resolve in the worktree running the hook. The upstream pre-push hook gets the original arguments and complete push input first. Its exit status controls whether the push continues, and an Ink registration failure allows the push to continue.
+Hook installation defaults to the current checkout. With Git's default hooks path, Ink installs directly or backs up an existing pre-push hook as `pre-push.ink-legacy`. With a custom `core.hooksPath` such as Husky's `.husky/_`, Ink installs a shared dispatcher under the Git common directory and forwards hooks to the upstream path. A checkout with a worktree-scoped override gets its own dispatcher and keeps its upstream in worktree config. Relative upstream paths resolve in the worktree running the hook. The upstream pre-push hook gets the original arguments and complete push input first. Its exit status controls whether the push continues, and an Ink registration failure allows the push to continue.
 
-A `hijacked` status means the checkout now uses another hooks path. This can happen when Husky's prepare script runs again. Rerun `ink hook install --checkout DIR` to reattach the dispatcher. When the new path differs from the recorded path, Ink records it as the upstream.
+A `hijacked` status means the checkout now uses another hooks path. This can happen when Husky's prepare script runs again. Rerun `ink hook install --checkout DIR` to reattach the dispatcher. When the new path replaces the dispatcher at the same scope, Ink records it as the upstream. Uninstall preserves a replacement hooks path and removes Ink's dispatcher and metadata.
 
 ## Agent handoff and workspaces
 

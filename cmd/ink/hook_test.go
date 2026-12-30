@@ -456,25 +456,83 @@ func TestDispatcherRestoresInheritedAndWorktreeConfiguration(t *testing.T) {
 
 	t.Run("worktree", func(t *testing.T) {
 		dir := newHookCheckout(t)
+		log := hookLog(t)
 		hookGit(t, dir, "-c", "user.name=Hook Test", "-c", "user.email=hook@example.com", "commit", "--allow-empty", "-qm", "start")
 		linked := filepath.Join(t.TempDir(), "linked")
 		hookGit(t, dir, "worktree", "add", "-qb", "linked", linked)
 		hookGit(t, dir, "config", "--local", "extensions.worktreeConfig", "true")
 		hookGit(t, dir, "config", "--local", "core.hooksPath", ".local-hooks")
 		hookGit(t, linked, "config", "--worktree", "core.hooksPath", ".worktree-hooks")
-		installed := hookCLI(t, "install", linked)
-		if got := hookCLI(t, "status", dir); got != installed || got.Upstream != ".worktree-hooks" {
-			t.Fatalf("worktree dispatcher was not shared: %+v", got)
+		writeTestHook(t, filepath.Join(dir, ".local-hooks", "pre-commit"), `printf 'main\n' >> "$HOOK_LOG"`+"\n", 0700)
+		writeTestHook(t, filepath.Join(linked, ".worktree-hooks", "pre-commit"), `printf 'linked\n' >> "$HOOK_LOG"`+"\n", 0700)
+		checkHooks := func() {
+			t.Helper()
+			hookGit(t, dir, "hook", "run", "pre-commit")
+			hookGit(t, linked, "hook", "run", "pre-commit")
+			if got := readHookLog(t, log); got != "main\nlinked\n" {
+				t.Fatalf("checkouts ran the wrong hooks: %q", got)
+			}
 		}
-		hookCLI(t, "uninstall", dir)
+
+		installed := hookCLI(t, "install", linked)
+		if installed.Status != "installed" || installed.Upstream != ".worktree-hooks" {
+			t.Fatalf("wrong worktree dispatcher: %+v", installed)
+		}
+		if got := hookGit(t, dir, "config", "--show-scope", "--get", "core.hooksPath"); got != "local\t.local-hooks" {
+			t.Fatalf("linked installation changed main config: %q", got)
+		}
+		checkHooks()
+		shared := hookCLI(t, "install", dir)
+		if shared.Status != "installed" || shared.Upstream != ".local-hooks" || shared.Path == installed.Path {
+			t.Fatalf("wrong shared dispatcher: %+v", shared)
+		}
+		checkHooks()
+
+		hookCLI(t, "uninstall", linked)
 		if got := hookGit(t, linked, "config", "--show-scope", "--get", "core.hooksPath"); got != "worktree\t.worktree-hooks" {
 			t.Fatalf("worktree override was not restored: %q", got)
 		}
-		if got := hookGit(t, dir, "config", "--show-scope", "--get", "core.hooksPath"); got != "local\t.local-hooks" {
-			t.Fatalf("local setting was not restored: %q", got)
-		}
 		requireAbsent(t, installed.Path)
+		if got := hookCLI(t, "status", dir); got != shared {
+			t.Fatalf("worktree uninstall affected shared dispatcher: %+v", got)
+		}
+		checkHooks()
+		hookCLI(t, "uninstall", dir)
+		requireAbsent(t, shared.Path)
 	})
+}
+
+func TestUninstallDisplacedDispatcherPreservesReplacement(t *testing.T) {
+	for _, scope := range []string{"local", "worktree"} {
+		t.Run(scope, func(t *testing.T) {
+			dir := newHookCheckout(t)
+			log := hookLog(t)
+			if scope == "worktree" {
+				hookGit(t, dir, "config", "--local", "extensions.worktreeConfig", "true")
+			}
+			location := "--" + scope
+			hookGit(t, dir, "config", location, "core.hooksPath", ".original")
+			installed := hookCLI(t, "install", dir)
+			writeTestHook(t, filepath.Join(dir, ".replacement", "pre-commit"),
+				`printf 'replacement\n' >> "$HOOK_LOG"`+"\n", 0700)
+			hookGit(t, dir, "config", location, "core.hooksPath", ".replacement")
+			if got := hookCLI(t, "status", dir); got.Status != "hijacked" {
+				t.Fatalf("expected hijacked dispatcher: %+v", got)
+			}
+			hookCLI(t, "uninstall", dir)
+			hookGit(t, dir, "hook", "run", "pre-commit")
+			if got := readHookLog(t, log); got != "replacement\n" {
+				t.Fatalf("uninstall did not preserve replacement hook: %q", got)
+			}
+			if got := hookGit(t, dir, "config", "--show-scope", "--get", "core.hooksPath"); got != scope+"\t.replacement" {
+				t.Fatalf("uninstall changed newer setting: %q", got)
+			}
+			requireAbsent(t, installed.Path)
+			if got := hookCLI(t, "status", dir); got.Mode != "" || got.Upstream != "" {
+				t.Fatalf("uninstall did not remove metadata: %+v", got)
+			}
+		})
+	}
 }
 
 func TestDoctorCheckoutReportsHookHealth(t *testing.T) {

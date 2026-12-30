@@ -98,10 +98,11 @@ func hookCommand(options *cliOptions, action string) *cobra.Command {
 }
 
 type hookReport struct {
-	Status   string `json:"status"`
-	Mode     string `json:"mode,omitempty"`
-	Path     string `json:"hooks_path,omitempty"`
-	Upstream string `json:"upstream_hooks_path,omitempty"`
+	Status     string `json:"status"`
+	Mode       string `json:"mode,omitempty"`
+	Path       string `json:"hooks_path,omitempty"`
+	Upstream   string `json:"upstream_hooks_path,omitempty"`
+	dispatcher *hookDispatcher
 }
 
 func (options *cliOptions) hookResult(report hookReport) error {
@@ -154,7 +155,7 @@ func managedScript(path string) (string, os.FileInfo, error) {
 	}
 	// Managed scripts are small and must match exactly before we replace them.
 	switch info.Size() {
-	case int64(len(prePushHook)), int64(len(legacyPrePushHook)), int64(len(legacyChainHook)), int64(len(dispatcherHook)):
+	case int64(len(prePushHook)), int64(len(legacyPrePushHook)), int64(len(legacyChainHook)), int64(len(dispatcherHook)), int64(len(worktreeDispatcherHook)):
 		content, err := os.ReadFile(path)
 		return string(content), info, err
 	default:
